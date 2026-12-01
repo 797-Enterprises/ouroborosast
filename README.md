@@ -1,6 +1,7 @@
 # OuroborosAST
 
 [![CI](https://github.com/797-Enterprises/ouroborosast/actions/workflows/ci.yml/badge.svg)](https://github.com/797-Enterprises/ouroborosast/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 ![Python 3.13](https://img.shields.io/badge/python-3.13-blue)
 ![OpenGrep 2.1.0](https://img.shields.io/badge/opengrep-2.1.0-informational)
 ![OPA 1.23.0](https://img.shields.io/badge/OPA-1.23.0-informational)
@@ -388,6 +389,7 @@ same way OpenGrep builds `check_id`.
 
 ## Licensing
 
-The project code has no license yet. Upstream-derived rule overrides keep the upstream
-LGPL-2.1 + Commons Clause terms; see [NOTICE.md](NOTICE.md). Report vulnerabilities as
+The project code is licensed under the [Apache License 2.0](LICENSE). Upstream-derived
+rule overrides are not: they keep the upstream LGPL-2.1 + Commons Clause terms; see
+[NOTICE.md](NOTICE.md). Report vulnerabilities as
 described in [SECURITY.md](SECURITY.md).

@@ -1,5 +1,12 @@
 # Notices
 
+OuroborosAST
+Copyright 2026 797 Enterprises
+
+The project code is licensed under the Apache License, Version 2.0 (see `LICENSE`),
+except for the upstream-derived rule overrides described below, which keep their
+upstream license.
+
 ## Upstream OpenGrep rules
 
 OuroborosAST does not vendor the upstream ruleset. `ouroborosast fetch-rules` downloads

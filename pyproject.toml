@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "A self-tuning SAST loop: LLM triage, rule tuning, FN-rule authoring and sanitizer discovery for OpenGrep and Snyk, gated by an independent judge and OPA policy."
 authors = [{ name = "797 Enterprises" }]
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE.md"]
 keywords = ["sast", "opengrep", "semgrep", "snyk", "llm", "claude", "opa", "rego", "sarif", "appsec", "devsecops"]
 classifiers = [
     "Development Status :: 3 - Alpha",
