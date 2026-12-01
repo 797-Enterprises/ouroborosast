@@ -159,6 +159,14 @@ def proposal(kind: str) -> tuple[str, str]:
     return (d / "rule.yaml").read_text(), (d / "rule.js").read_text()
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never let the repo's own ouroborosast.toml (scanners, targets) leak into a test."""
+    empty = tmp_path_factory.mktemp("cfg") / "empty.toml"
+    empty.write_text("")
+    monkeypatch.setenv("OUROBOROSAST_CONFIG", str(empty))
+
+
 @pytest.fixture
 def workspace(tmp_path: Path) -> HarnessConfig:
     """A self-contained harness workspace: fixture project + fixture baseline rules."""

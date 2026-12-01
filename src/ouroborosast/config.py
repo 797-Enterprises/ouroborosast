@@ -135,7 +135,10 @@ class HarnessConfig(BaseSettings):
     )
 
     # --- Scope -----------------------------------------------------------------------
-    exclude: list[str] = Field(default_factory=lambda: ["node_modules", ".git", "dist", "build", "vendor", "*.min.js"])
+    exclude: list[str] = Field(
+        # The export folder is always excluded so the harness never scans (or uploads) its own reports.
+        default_factory=lambda: ["node_modules", ".git", "dist", "build", "vendor", "*.min.js", "ouroborosast-results"]
+    )
     llm_scan_extensions: list[str] = Field(
         default_factory=lambda: [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".ejs", ".hbs", ".html"]
     )
