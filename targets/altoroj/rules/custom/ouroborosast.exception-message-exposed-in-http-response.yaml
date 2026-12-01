@@ -1,0 +1,57 @@
+rules:
+- id: ouroborosast.exception-message-exposed-in-http-response
+  mode: taint
+  languages:
+  - java
+  severity: WARNING
+  message: Exception details (getMessage/getLocalizedMessage/toString) are written into the HTTP response.
+    Database, driver and framework error text can reveal queries, schema, file paths and library versions,
+    which helps an attacker with SQL injection and reconnaissance. Log the exception server-side and return
+    a generic error message (optionally with a correlation ID) to the client.
+  metadata:
+    cwe:
+    - 'CWE-209: Generation of Error Message Containing Sensitive Information'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://cwe.mitre.org/data/definitions/209.html
+    - https://owasp.org/Top10/A04_2021-Insecure_Design/
+    - https://cheatsheetseries.owasp.org/cheatsheets/Error_Handling_Cheat_Sheet.html
+    technology:
+    - java
+    - jax-rs
+    - servlet
+    - spring
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $E.getMessage()
+      - pattern: $E.getLocalizedMessage()
+      - pattern: $E.toString()
+    - pattern-inside: "try {\n  ...\n} catch ($T $E) {\n  ...\n}\n"
+  pattern-sinks:
+  - patterns:
+    - pattern: $R.entity($D)
+    - focus-metavariable: $D
+  - patterns:
+    - pattern: $R.sendError($C, $D)
+    - focus-metavariable: $D
+  - patterns:
+    - pattern: $R.getWriter().write($D)
+    - focus-metavariable: $D
+  - patterns:
+    - pattern: $R.getWriter().print($D)
+    - focus-metavariable: $D
+  - patterns:
+    - pattern: $R.getWriter().println($D)
+    - focus-metavariable: $D
+  - patterns:
+    - pattern: $R.body($D)
+    - focus-metavariable: $D
+  - patterns:
+    - pattern: new ResponseEntity<>($D, ...)
+    - focus-metavariable: $D

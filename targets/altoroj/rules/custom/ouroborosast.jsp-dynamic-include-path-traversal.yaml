@@ -1,0 +1,31 @@
+rules:
+- id: ouroborosast.jsp-dynamic-include-path-traversal
+  languages:
+  - generic
+  severity: WARNING
+  message: A jsp:include or jsp:forward tag takes its page attribute from a runtime expression. If that
+    value comes from request input (a parameter, header or cookie) and is only prefixed or concatenated,
+    an attacker can use '../' sequences to include or forward to other resources in the web application,
+    such as protected JSPs or internal files, and bypass access controls. Do not build the page path from
+    user input. Map the input to a fixed allow-list of page names (for example a switch or Map lookup)
+    and include only the mapped constant path.
+  metadata:
+    cwe:
+    - 'CWE-22: Improper Limitation of a Pathname to a Restricted Directory (''Path Traversal'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    technology:
+    - jsp
+    - java
+    references:
+    - https://owasp.org/www-community/attacks/Path_Traversal
+    - https://cwe.mitre.org/data/definitions/22.html
+  pattern-either:
+  - pattern: <jsp:include page="<%= ... %>"
+  - pattern: <jsp:forward page="<%= ... %>"
+  - pattern: <jsp:include page="${...}"
+  - pattern: <jsp:forward page="${...}"

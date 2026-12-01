@@ -1,0 +1,29 @@
+rules:
+- id: ouroborosast.open-redirect-request-parameter-sendredirect
+  languages:
+  - generic
+  severity: ERROR
+  message: A request parameter is passed to sendRedirect() without validating the destination. An attacker
+    can craft a link that sends victims to an arbitrary external site, which enables phishing and credential
+    theft. Checking only that the value starts with http:// or https:// does not restrict the destination.
+    Redirect only to fixed, relative paths, or compare the target against an allow-list of trusted hosts
+    or paths, or map a short key to a server-side destination.
+  pattern-either:
+  - pattern-regex: \b(?:String\s+)?(\w+)\s*=\s*(?:\(\s*String\s*\)\s*)?request\.getParameter\s*\([^)]*\)\s*;(?:(?!%>|[Ww]hitelist|[Aa]llow)[\s\S]){0,1000}?\w+\.sendRedirect\s*\(\s*\1\s*\)
+  - pattern-regex: \w+\.sendRedirect\s*\(\s*request\.getParameter\s*\([^)]*\)\s*\)
+  metadata:
+    cwe:
+    - 'CWE-601: URL Redirection to Untrusted Site (''Open Redirect'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: HIGH
+    impact: MEDIUM
+    references:
+    - https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html
+    - https://cwe.mitre.org/data/definitions/601.html
+    technology:
+    - java
+    - jsp
+    - servlet

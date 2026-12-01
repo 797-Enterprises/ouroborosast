@@ -1,0 +1,40 @@
+rules:
+- id: ouroborosast.express-serve-index-directory-listing
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: The serve-index middleware exposes a browsable directory listing. If the directory holds logs,
+    keys, backups or other internal files, unauthenticated users can enumerate and download them and obtain
+    sensitive data such as IPs, tokens and credentials. Remove directory listing for sensitive paths,
+    serve only specific allow-listed files, and put authentication and authorisation middleware in front
+    of any file-serving route.
+  metadata:
+    cwe:
+    - 'CWE-548: Exposure of Information Through Directory Listing'
+    - 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://owasp.org/www-community/attacks/Forced_browsing
+    - https://github.com/expressjs/serve-index
+    technology:
+    - express
+    - node.js
+  patterns:
+  - pattern-either:
+    - pattern-inside: '$SI = require(''serve-index'')
+
+        ...
+
+        '
+    - pattern-inside: 'import $SI from ''serve-index''
+
+        ...
+
+        '
+  - pattern: $SI(...)

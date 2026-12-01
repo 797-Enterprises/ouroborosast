@@ -1,0 +1,453 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from ouroborosast.config import HarnessConfig
+from ouroborosast.llm import AnthropicLLM, BudgetExceeded, LLMRefusal
+from ouroborosast.matching import family, match
+from ouroborosast.models import Candidate, Finding, IterationMetrics, TriageOutput, TriageRecord
+from ouroborosast.policy import PolicyEngine
+from ouroborosast.rules import Ruleset, mutation_facts, parse_single_rule
+from ouroborosast.sarif import annotate, load_findings, resolve_rule_id
+
+from .conftest import FIXTURES, OPA, OPENGREP, needs_opa, needs_opengrep
+
+# ---- sarif -------------------------------------------------------------------------
+
+SARIF = {
+    "version": "2.1.0",
+    "runs": [
+        {
+            "tool": {
+                "driver": {
+                    "name": "Opengrep",
+                    "rules": [{"id": "tmp.x.javascript.xss.r1", "properties": {"tags": ["CWE-79: XSS", "security"]}}],
+                }
+            },
+            "results": [
+                {
+                    "ruleId": "tmp.x.javascript.xss.r1",
+                    "message": {"text": "bad"},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": "app.js"},
+                                "region": {"startLine": 3, "endLine": 4, "snippet": {"text": "res.send(x)"}},
+                            }
+                        }
+                    ],
+                }
+            ],
+        }
+    ],
+}
+
+
+def test_resolve_rule_id_prefers_longest_qualified_match() -> None:
+    known = ["r1", "javascript.xss.r1", "javascript.other.r1"]
+    assert resolve_rule_id("tmp.x.javascript.xss.r1", known) == "javascript.xss.r1"
+    assert resolve_rule_id("unknown.rule", []) == "rule"
+
+
+def test_load_and_annotate_sarif(tmp_path: Path) -> None:
+    src = tmp_path / "in.sarif"
+    src.write_text(json.dumps(SARIF))
+    [f] = load_findings(src, ["javascript.xss.r1"])
+    assert (f.rule_id, f.path, f.start_line, f.end_line, f.cwe) == ("javascript.xss.r1", "app.js", 3, 4, ["CWE-79"])
+
+    t = TriageRecord(
+        finding_key=f.key, verdict="false_positive", confidence=0.9, rationale="escaped", classification="fp"
+    )
+    out = tmp_path / "out.sarif"
+    annotate(src, out, [f], {f.key: t}, ["javascript.xss.r1"])
+    res = json.loads(out.read_text())["runs"][0]["results"][0]
+    assert res["properties"]["ouroborosast"]["classification"] == "fp"
+    assert res["properties"]["ouroborosast"]["fingerprint"] == f.fingerprint
+    assert "suppressions" not in res  # an LLM FP verdict alone annotates; only a ledger entry suppresses
+
+    t.suppressed_by = "sup-123"
+    annotate(src, out, [f], {f.key: t}, ["javascript.xss.r1"])
+    res = json.loads(out.read_text())["runs"][0]["results"][0]
+    assert res["suppressions"][0]["kind"] == "external"
+    assert res["suppressions"][0]["justification"].startswith("sup-123")
+
+
+def test_fingerprint_survives_line_moves_not_code_changes() -> None:
+    from ouroborosast.sarif import fingerprint
+
+    a = fingerprint("r", "a.js", "res.send(x)", 0)
+    assert a == fingerprint("r", "a.js", "res.send(x)\n", 0)  # whitespace-insensitive, no line number
+    assert a != fingerprint("r", "a.js", "res.send(y)", 0)  # code changed
+    assert a != fingerprint("r", "a.js", "res.send(x)", 1)  # second identical match in the file
+    assert a != fingerprint("r", "b.js", "res.send(x)", 0)
+
+
+def test_confidence_is_clamped() -> None:
+    assert TriageRecord(finding_key="k", verdict="uncertain", confidence=7, rationale="").confidence == 1.0
+
+
+# ---- rules -------------------------------------------------------------------------
+
+
+def test_ruleset_qualifies_duplicate_ids(tmp_path: Path) -> None:
+    base = tmp_path / "baseline"
+    for sub in ("ejs", "pug"):
+        d = base / "xss" / sub
+        d.mkdir(parents=True)
+        (d / "r.yaml").write_text(
+            "rules:\n- id: dup\n  languages: [regex]\n  severity: WARNING\n  message: m\n  pattern-regex: x\n"
+        )
+    rs = Ruleset.load(tmp_path)
+    assert sorted(rs.ids) == ["xss.ejs.dup", "xss.pug.dup"]
+    eff = rs.materialise(tmp_path / "eff")
+    assert (eff / "xss" / "ejs" / "dup.yaml").exists()
+    assert (eff / "xss" / "pug" / "dup.yaml").exists()
+
+
+def test_fixture_baseline_finds_upstream_test() -> None:
+    rs = Ruleset.load(FIXTURES / "rules")
+    e = rs.entries["javascript.xss.naive-res-send"]
+    assert e.upstream_test is not None and e.upstream_test.suffix == ".js"
+
+
+def test_override_write_and_reload(tmp_path: Path) -> None:
+    import shutil
+
+    shutil.copytree(FIXTURES / "rules", tmp_path / "rules")
+    rs = Ruleset.load(tmp_path / "rules")
+    qid = "javascript.xss.naive-res-send"
+    rule = dict(rs.entries[qid].rule, message="tuned")
+    rs.write_override(qid, rule, "// ruleid: naive-res-send\nx", ".js")
+    again = Ruleset.load(tmp_path / "rules")
+    assert again.entries[qid].origin == "override"
+    assert again.entries[qid].baseline_rule is not None
+    with pytest.raises(ValueError, match="keep the rule id"):
+        rs.write_override(qid, dict(rule, id="renamed"), "", ".js")
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ("rules:\n- id: a\n  message: m\n  severity: ERROR\n  languages: [js]\n  pattern: x\n", True),
+        ("rules: []", False),
+        ("not: a rule", False),
+        ("rules:\n- id: 'bad id!'\n  message: m\n  severity: ERROR\n  languages: [js]\n", False),
+        (": : :", False),
+    ],
+)
+def test_parse_single_rule(text: str, ok: bool) -> None:
+    rule, errors = parse_single_rule(text)
+    assert (rule is not None and not errors) is ok
+
+
+def test_mutation_facts() -> None:
+    before = {
+        "id": "r",
+        "severity": "ERROR",
+        "languages": ["js"],
+        "metadata": {"cwe": ["CWE-79: x"]},
+        "pattern": "f($X)",
+    }
+    narrowed = {
+        **{k: v for k, v in before.items() if k != "pattern"},
+        "patterns": [{"pattern": "f($X)"}, {"pattern-not": "f(1)"}],
+    }
+    m = mutation_facts(before, narrowed)
+    assert m["negative_constraints_added"] == ["f(1)"]
+    assert not m["positive_patterns_removed"] and not m["severity_downgraded"]
+
+    widened = {
+        **before,
+        "severity": "INFO",
+        "languages": [],
+        "paths": {"exclude": ["x"]},
+        "metadata": {},
+        "pattern": "g()",
+    }
+    m = mutation_facts(before, widened)
+    assert m["severity_downgraded"] and m["languages_removed"] == ["js"] and m["paths_exclude_added"]
+    assert m["cwe_removed"] == ["CWE-79"] and m["positive_patterns_removed"] == ["f($X)"]
+    assert mutation_facts(before, before)["unchanged"]
+
+
+# ---- matching & metrics ------------------------------------------------------------
+
+
+def _f(path: str, line: int, cwe: str, source: str = "opengrep") -> Finding:
+    return Finding(rule_id="r", path=path, start_line=line, end_line=line, cwe=[cwe], source=source)  # type: ignore[arg-type]
+
+
+def test_cwe_families() -> None:
+    assert family("CWE-79") == family("CWE-80")
+    assert family("CWE-89") == family("CWE-943")
+    assert family("CWE-78") != family("CWE-79")
+    assert family(None) == "unknown"
+
+
+def test_match_requires_location_and_related_cwe() -> None:
+    og = [_f("a.js", 10, "CWE-79"), _f("a.js", 30, "CWE-78")]
+    near = Candidate(finding=_f("a.js", 12, "CWE-80", "llm"), title="", description="", confidence=1)
+    wrong_class = Candidate(finding=_f("a.js", 10, "CWE-89", "llm"), title="", description="", confidence=1)
+    far = Candidate(finding=_f("a.js", 20, "CWE-79", "llm"), title="", description="", confidence=1)
+    match([near, wrong_class, far], og, tolerance=3)
+    assert near.covered_by == [og[0].key]
+    assert wrong_class.covered_by == []
+    assert far.covered_by == []
+
+
+def test_metrics() -> None:
+    triage = [
+        TriageRecord(finding_key=str(i), verdict="true_positive", confidence=1, rationale="", classification=c)
+        for i, c in enumerate(["tp", "tp", "tp", "fp", "review"])
+    ]
+    confirmed = TriageRecord(finding_key="c", verdict="true_positive", confidence=1, rationale="", classification="tp")
+    cands = [
+        Candidate(finding=_f("a.js", 1, "CWE-78", "llm"), title="", description="", confidence=1, verified=confirmed),
+        Candidate(
+            finding=_f("a.js", 2, "CWE-78", "llm"),
+            title="",
+            description="",
+            confidence=1,
+            verified=confirmed,
+            covered_by=["x"],
+        ),
+    ]
+    m = IterationMetrics.compute(0, triage, cands)
+    assert (m.true_positives, m.false_positives, m.review, m.false_negatives) == (3, 1, 1, 1)
+    assert m.fp_rate == 0.25 and m.fn_rate == 0.25
+
+
+# ---- policy engine -----------------------------------------------------------------
+
+
+@needs_opa
+def test_policy_engine_overrides_and_log(tmp_path: Path) -> None:
+    log = tmp_path / "decisions.jsonl"
+    pe = PolicyEngine(Path("policy"), OPA or "opa", overrides={"fp_rate_max": 0.5}, decision_log=log)
+    d = pe.loop(
+        {
+            "iteration": 0,
+            "max_iterations": 3,
+            "previous_accepted": 0,
+            "open_targets": 1,
+            "metrics": {"fp_rate": 0.4, "fn_rate": 0.0},
+        }
+    )
+    assert d == {"continue": False, "reason": "converged"}
+    ev = {"sanitization_found": "yes", "attack_feasible": "unsure", "evidence_level": "strong"}
+    got = pe.classifications(
+        [
+            {"key": "a", "verdict": "false_positive", "confidence": 0.99, **ev},
+            {"key": "b", "verdict": "false_positive", "confidence": 0.99},  # no evidence: stays visible
+        ]
+    )
+    assert got == {"a": "fp", "b": "review"}
+    assert len(log.read_text().splitlines()) == 2
+
+
+# ---- llm client --------------------------------------------------------------------
+
+
+class _Messages:
+    def __init__(self, resp: Any) -> None:
+        self.resp = resp
+        self.kwargs: list[dict[str, Any]] = []
+
+    async def parse(self, **kwargs: Any) -> Any:
+        self.kwargs.append(kwargs)
+        return self.resp
+
+
+def _client(resp: Any) -> Any:
+    return SimpleNamespace(beta=SimpleNamespace(messages=_Messages(resp)))
+
+
+def _resp(stop: str = "end_turn", parsed: Any = None) -> Any:
+    return SimpleNamespace(
+        stop_reason=stop,
+        stop_details=SimpleNamespace(category="cyber") if stop == "refusal" else None,
+        parsed_output=parsed,
+        usage=SimpleNamespace(
+            input_tokens=1000, output_tokens=500, cache_read_input_tokens=200, cache_creation_input_tokens=0
+        ),
+        model="claude-sonnet-5-5",
+    )
+
+
+async def test_llm_caches_and_uses_configured_models(tmp_path: Path) -> None:
+    cfg = HarnessConfig(work_dir=tmp_path, judge_model="claude-opus-5-5")
+    client = _client(_resp(parsed=TriageOutput(verdicts=[])))
+    llm = AnthropicLLM(cfg, client=client)
+    for _ in range(2):
+        await llm.structured(role="worker", task="t", system="s", user="u", schema=TriageOutput)
+    await llm.structured(role="judge", task="j", system="s", user="u", schema=TriageOutput)
+    calls = client.beta.messages.kwargs
+    assert [c["model"] for c in calls] == ["claude-sonnet-5-5", "claude-opus-5-5"]
+    assert calls[0]["fallbacks"] == "default"
+    assert calls[0]["output_config"] == {"effort": "high"}
+    assert llm.usage.cache_hits == 1 and llm.usage.calls == 2
+
+
+async def test_llm_refusal_and_budget(tmp_path: Path) -> None:
+    cfg = HarnessConfig(work_dir=tmp_path, max_cost_usd=0.0)
+    llm = AnthropicLLM(cfg, client=_client(_resp("refusal")))
+    with pytest.raises(BudgetExceeded):
+        await llm.structured(role="worker", task="t", system="s", user="u", schema=TriageOutput)
+    cfg.max_cost_usd = 10
+    with pytest.raises(LLMRefusal, match="cyber"):
+        await llm.structured(role="worker", task="t", system="s", user="u", schema=TriageOutput)
+
+
+async def test_claude_code_backend_is_isolated_and_parses(tmp_path: Path) -> None:
+    from ouroborosast.llm import ClaudeCodeLLM
+
+    argv_log = tmp_path / "argv.json"
+    stub = tmp_path / "claude"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "seen = {'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'cwd': os.getcwd()}\n"
+        f"json.dump(seen, open({str(argv_log)!r}, 'w'))\n"
+        "print(json.dumps({'is_error': False, 'structured_output': {'verdicts': []},"
+        " 'usage': {'input_tokens': 10, 'output_tokens': 5}, 'total_cost_usd': 0.01}))\n"
+    )
+    stub.chmod(0o755)
+    cfg = HarnessConfig(work_dir=tmp_path / "w", backend="claude-code", claude_bin=str(stub))
+    llm = ClaudeCodeLLM(cfg)
+    out = await llm.structured(role="judge", task="j", system="SYS", user="USER PROMPT", schema=TriageOutput)
+    assert out == TriageOutput(verdicts=[])
+    seen = json.loads(argv_log.read_text())
+    argv = seen["argv"]
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"  # judge role -> judge model
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert {"--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"} <= set(argv)
+    assert seen["stdin"] == "USER PROMPT"  # prompt goes over stdin, not argv
+    assert not list(Path(seen["cwd"]).iterdir())  # runs in an empty directory
+    assert llm.usage.cost_usd == pytest.approx(0.01)
+    # second identical call is served from cache
+    await llm.structured(role="judge", task="j", system="SYS", user="USER PROMPT", schema=TriageOutput)
+    assert llm.usage.cache_hits == 1
+
+
+async def test_claude_code_backend_error_is_refusal(tmp_path: Path) -> None:
+    from ouroborosast.llm import ClaudeCodeLLM
+
+    stub = tmp_path / "claude"
+    stub.write_text('#!/bin/sh\ncat >/dev/null\necho \'{"is_error": true, "result": "not logged in"}\'\n')
+    stub.chmod(0o755)
+    llm = ClaudeCodeLLM(HarnessConfig(work_dir=tmp_path / "w", claude_bin=str(stub)))
+    with pytest.raises(LLMRefusal, match="not logged in"):
+        await llm.structured(role="worker", task="t", system="s", user="u", schema=TriageOutput)
+
+
+@needs_opengrep
+def test_rule_tests_pass_with_qualified_dotted_names(tmp_path: Path) -> None:
+    """Regression: OpenGrep can't pair `ouroborosast.x.yaml` with `ouroborosast.x.js`; test() stages them."""
+    from ouroborosast.opengrep import OpenGrep
+
+    src = FIXTURES / "proposals" / "author"
+    rule = tmp_path / "ouroborosast.express-command-injection.yaml"
+    test = tmp_path / "ouroborosast.express-command-injection.js"
+    rule.write_text((src / "rule.yaml").read_text())
+    test.write_text((src / "rule.js").read_text())
+    out = OpenGrep(OPENGREP or "opengrep").test(rule, test)
+    assert out.passed, out.errors
+    assert out.expected_lines == [4, 8]
+
+
+# ---- RIFT ----------------------------------------------------------------------------
+
+RIFT_JSON = {
+    "findings": [
+        {
+            "title": "OS command injection via ping host",
+            "severity": "critical",
+            "description": "req.query.host reaches exec() unescaped.",
+            "locations": [
+                {"file_path": "app.js", "from_line": 19, "to_line": 19},
+                {"file_path": "app.js", "from_line": 2, "to_line": 2},
+            ],
+            "fix_plan": "use execFile",
+        },
+        {
+            "title": "Something in tests",
+            "severity": "low",
+            "description": "x",
+            "locations": [{"file_path": "node_modules/x.js", "from_line": 1, "to_line": 1}],
+            "fix_plan": "",
+        },
+    ]
+}
+
+
+def test_rift_json_and_sarif_load(tmp_path: Path) -> None:
+    from ouroborosast import rift
+
+    (tmp_path / "app.js").write_text("\n".join(f"line {i}" for i in range(1, 30)))
+    j = tmp_path / "rift.sarif"  # RIFT JSON saved with a .sarif name: detected by content
+    j.write_text(json.dumps(RIFT_JSON))
+    [c] = rift.load(j, tmp_path, ["node_modules"])
+    assert c.reviewer == "rift" and c.finding.severity == "ERROR"
+    assert [(s.path, s.start_line) for s in c.locations] == [("app.js", 19), ("app.js", 2)]
+    assert c.finding.cwe == []  # RIFT gives no CWE; the verifier assigns one
+
+    sarif = {
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": "Rift", "rules": [{"id": "r1", "properties": {"tags": ["CWE-89"]}}]}},
+                  "results": [{"ruleId": "r1", "level": "error", "message": {"text": "SQL injection in login."},
+                               "locations": [{"physicalLocation": {"artifactLocation": {"uri": "app.js"},
+                                                                   "region": {"startLine": 5, "endLine": 6}}}]}]}],
+    }  # fmt: skip
+    s = tmp_path / "real.sarif"
+    s.write_text(json.dumps(sarif))
+    [c2] = rift.load(s, tmp_path, [])
+    assert c2.finding.cwe == ["CWE-89"] and c2.finding.start_line == 5
+
+
+def test_coverage_uses_every_cited_location() -> None:
+    from ouroborosast.models import Span
+
+    og = [_f("lib/auth.js", 40, "CWE-287")]
+    cand = Candidate(
+        finding=_f("routes/login.js", 10, "CWE-287", "llm"),
+        locations=[
+            Span(path="routes/login.js", start_line=10, end_line=12),
+            Span(path="lib/auth.js", start_line=39, end_line=41),
+        ],
+        title="", description="", confidence=1,
+    )  # fmt: skip
+    match([cand], og, tolerance=3)
+    assert cand.covered_by == [og[0].key]
+
+
+def test_compare_matches_across_reviewers() -> None:
+    from ouroborosast.compare import same_issue
+    from ouroborosast.models import Span
+
+    def cand(path: str, line: int, cwe: str, extra: list[Span] | None = None) -> Candidate:
+        f = _f(path, line, cwe, "llm")
+        return Candidate(finding=f, locations=[Span(path=path, start_line=line, end_line=line), *(extra or [])],
+                         title="t", description="", confidence=1)  # fmt: skip
+
+    rift = cand("server.js", 300, "", [Span(path="routes/login.js", start_line=34, end_line=40)])
+    llm = cand("routes/login.js", 36, "CWE-89")
+    assert same_issue(rift, llm)  # RIFT has no CWE: location decides; the second location matches
+    assert not same_issue(cand("a.js", 10, "CWE-79"), cand("a.js", 11, "CWE-78"))  # different class
+    assert not same_issue(cand("a.js", 10, "CWE-79"), cand("a.js", 40, "CWE-79"))  # too far apart
+
+
+def test_sanitizer_export_visibility() -> None:
+    from ouroborosast.snyk import _is_exported
+
+    assert _is_exported("esc", ".js", "function esc(s) {}\nmodule.exports = { esc, other }")
+    assert _is_exported("esc", ".ts", "export function esc(s: string) {}")
+    assert _is_exported("esc", ".js", "exports.esc = (s) => s")
+    assert not _is_exported("esc", ".js", "function esc(s) { return s }\nfunction main() { esc(1) }")
+    assert not _is_exported("_esc", ".py", "")
+    assert _is_exported("anything", ".php", "")

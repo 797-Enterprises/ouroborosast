@@ -1,0 +1,35 @@
+rules:
+- id: ouroborosast.weak-hash-algorithm-createhash
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: A broken or weak hash algorithm (MD5, MD4, SHA-1 or RIPEMD-160) is passed to crypto.createHash().
+    These digests are fast and collision-prone. If the result protects passwords, tokens, signatures or
+    integrity checks, attackers can crack or forge values with rainbow tables or brute force. Use SHA-256
+    or stronger for integrity. For passwords, use a salted, slow key-derivation function such as bcrypt,
+    scrypt or argon2 (or crypto.scrypt / crypto.pbkdf2 with a random salt and a high iteration count).
+  patterns:
+  - pattern-either:
+    - pattern: $C.createHash($ALG, ...)
+    - pattern: createHash($ALG, ...)
+  - metavariable-regex:
+      metavariable: $ALG
+      regex: (?i)^['"`](md5|md4|sha1|sha-1|ripemd160|ripemd)['"`]$
+  metadata:
+    cwe:
+    - 'CWE-328: Use of Weak Hash'
+    - 'CWE-326: Inadequate Encryption Strength'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    technology:
+    - nodejs
+    - crypto
+    references:
+    - https://cwe.mitre.org/data/definitions/328.html
+    - https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
+    - https://nodejs.org/api/crypto.html#cryptocreatehashalgorithm-options

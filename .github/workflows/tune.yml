@@ -1,0 +1,112 @@
+name: Tune rules
+
+# Runs the harness against a target repository and proposes rule changes as a PR.
+# Never triggered by pull_request: the job holds the Anthropic key and write tokens.
+on:
+  workflow_dispatch:
+    inputs:
+      target-repository:
+        description: Repository to scan (owner/name)
+        default: snyk-labs/nodejs-goof
+      target-ref:
+        description: Branch, tag or SHA of the target
+        default: master
+      model:
+        description: Worker model
+        default: claude-sonnet-5-5
+      judge-model:
+        description: Judge model
+        default: claude-opus-5-5
+      max-iterations:
+        description: Maximum iterations (N)
+        default: "3"
+      max-cost-usd:
+        description: Spend cap (USD, estimated)
+        default: "25"
+  schedule:
+    - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC
+
+permissions: {}
+
+concurrency:
+  group: tune-rules
+  cancel-in-progress: false
+
+jobs:
+  tune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: llm # gate the API key behind an environment with required reviewers if desired
+    permissions:
+      contents: write # push the rule-update branch
+      pull-requests: write # open the PR
+      security-events: write # upload triaged SARIF
+    env:
+      TARGET_REPO: ${{ inputs.target-repository || 'snyk-labs/nodejs-goof' }}
+      TARGET_REF: ${{ inputs.target-ref || 'master' }}
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.TARGET_REF }}
+          path: _target
+          persist-credentials: false
+
+      - name: Run OuroborosAST
+        id: harness
+        uses: ./
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          target: _target
+          scanners: snyk-code snyk-sca
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: ${{ inputs.model || 'claude-sonnet-5-5' }}
+          judge-model: ${{ inputs.judge-model || 'claude-opus-5-5' }}
+          max-iterations: ${{ inputs.max-iterations || '3' }}
+          max-cost-usd: ${{ inputs.max-cost-usd || '25' }}
+
+      - name: Upload run artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ouroborosast-run
+          path: |
+            .ouroborosast/out/
+            !.ouroborosast/out/**/effective/
+          retention-days: 30
+
+      - name: Upload triaged SARIF to code scanning
+        if: always() && steps.harness.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ steps.harness.outputs.sarif }}
+          category: ouroborosast/${{ env.TARGET_REPO }}
+
+      - name: Upload Snyk Open Source SARIF to code scanning
+        if: always() && hashFiles('.ouroborosast/out/snyk-sca-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: .ouroborosast/out/snyk-sca-results.sarif
+          category: ouroborosast-sca/${{ env.TARGET_REPO }}
+
+      - name: Propose rule updates
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: ouroborosast/rule-updates
+          delete-branch: true
+          add-paths: |
+            rules/overrides/**
+            rules/custom/**
+            rules/suppressions.yaml
+            rules/snyk-sanitizers.yaml
+          commit-message: "rules: harness-tuned updates from ${{ env.TARGET_REPO }}@${{ env.TARGET_REF }}"
+          title: "rules: harness-tuned OpenGrep updates (${{ env.TARGET_REPO }})"
+          body-path: .ouroborosast/out/report.md
+          labels: ouroborosast, rules

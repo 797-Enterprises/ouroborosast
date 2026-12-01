@@ -1,0 +1,133 @@
+name: OuroborosAST
+description: >-
+  Self-tuning SAST loop: scan with OpenGrep (and optionally Snyk Code / Snyk Open Source),
+  triage with Claude, tune noisy rules, author rules for missed vulnerabilities, and gate
+  every change through an independent judge and OPA policy. Or run as a deterministic,
+  model-free PR gate.
+author: 797 Enterprises
+branding:
+  icon: refresh-cw
+  color: purple
+
+inputs:
+  mode:
+    description: >-
+      tune = the scheduled LLM loop (needs anthropic-api-key). gate = the deterministic PR check:
+      scanners + tuned/custom rules + approved ledger, OPA pass/fail, no model calls.
+    default: tune
+  scanners:
+    description: >-
+      Space-separated extra scanners: "snyk-code" (SAST) and/or "snyk-sca" (Snyk Open Source,
+      `snyk test --sarif-file-output=snyk-sca-results.sarif`). Both need SNYK_TOKEN in the env.
+    default: ""
+  target:
+    description: Path of the codebase to scan, relative to the workspace.
+    required: true
+  anthropic-api-key:
+    description: Anthropic API key (tune mode only).
+    required: false
+    default: ""
+  model:
+    description: Model for triage, scanning, tuning and authoring.
+    default: claude-sonnet-5-5
+  judge-model:
+    description: Model for the independent judge.
+    default: claude-opus-5-5
+  max-iterations:
+    description: Maximum tuning iterations (N).
+    default: "3"
+  fp-rate-max:
+    description: Optional override of the policy false-positive-rate threshold.
+    default: ""
+  fn-rate-max:
+    description: Optional override of the policy false-negative-rate threshold.
+    default: ""
+  max-cost-usd:
+    description: Abort when estimated API spend reaches this.
+    default: "25"
+  rules-dir:
+    description: >-
+      Rules directory (baseline/, overrides/, custom/), relative to the workspace.
+      Defaults to the rules shipped with this action. Set it when calling the action
+      from another repository so rule updates land in your checkout.
+    default: ""
+  fail-on-unconverged:
+    description: Fail the step if rates remain above threshold.
+    default: "false"
+
+outputs:
+  sarif:
+    description: Path to the triaged SARIF (false positives carry suppressions).
+    value: ${{ steps.run.outputs.sarif }}
+  report:
+    description: Path to the JSON report.
+    value: ${{ steps.run.outputs.report }}
+  stop-reason:
+    description: converged | max_iterations | stalled | budget (tune mode)
+    value: ${{ steps.run.outputs.stop-reason }}
+  gate:
+    description: pass | fail (gate mode)
+    value: ${{ steps.run.outputs.gate }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned OpenGrep and OPA (and the Snyk CLI when a Snyk scanner is requested)
+      shell: bash
+      run: "${GITHUB_ACTION_PATH}/scripts/install-tools.sh"
+      env:
+        TOOLS_DIR: ${{ runner.temp }}/ouroborosast-tools
+        INSTALL_SNYK: ${{ contains(inputs.scanners, 'snyk') && '1' || '0' }}
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        enable-cache: true
+        cache-dependency-glob: ${{ github.action_path }}/uv.lock
+
+    - name: Restore LLM response cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.action_path }}/.ouroborosast/cache
+        key: ouroborosast-llm-${{ inputs.model }}-${{ inputs.judge-model }}-${{ github.run_id }}
+        restore-keys: ouroborosast-llm-${{ inputs.model }}-${{ inputs.judge-model }}-
+
+    - name: Run harness
+      id: run
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        OUROBOROSAST_MODEL: ${{ inputs.model }}
+        OUROBOROSAST_JUDGE_MODEL: ${{ inputs.judge-model }}
+        OUROBOROSAST_MAX_ITERATIONS: ${{ inputs.max-iterations }}
+        OUROBOROSAST_MAX_COST_USD: ${{ inputs.max-cost-usd }}
+        OUROBOROSAST_FP_RATE_MAX: ${{ inputs.fp-rate-max }}
+        OUROBOROSAST_FN_RATE_MAX: ${{ inputs.fn-rate-max }}
+        TARGET: ${{ github.workspace }}/${{ inputs.target }}
+        RULES_DIR_INPUT: ${{ inputs.rules-dir }}
+        MODE: ${{ inputs.mode }}
+        SCANNERS: ${{ inputs.scanners }}
+        FAIL_FLAG: ${{ inputs.fail-on-unconverged == 'true' && '--fail-on-unconverged' || '--no-fail-on-unconverged' }}
+      run: |
+        set -euo pipefail
+        # Empty optional inputs must not reach pydantic as "" for float fields.
+        [[ -z "${OUROBOROSAST_FP_RATE_MAX}" ]] && unset OUROBOROSAST_FP_RATE_MAX
+        [[ -z "${OUROBOROSAST_FN_RATE_MAX}" ]] && unset OUROBOROSAST_FN_RATE_MAX
+        if [[ -n "${RULES_DIR_INPUT}" ]]; then export OUROBOROSAST_RULES_DIR="${GITHUB_WORKSPACE}/${RULES_DIR_INPUT}"; fi
+        uv sync --frozen --no-dev
+        scanner_args=()
+        for s in ${SCANNERS}; do scanner_args+=(--scanner "${s}"); done
+        if [[ "${MODE}" == "gate" ]]; then
+          uv run --frozen --no-dev ouroborosast gate --target "${TARGET}" "${scanner_args[@]}"
+          exit $?
+        fi
+        if [[ -z "${ANTHROPIC_API_KEY}" ]]; then echo "tune mode needs anthropic-api-key" >&2; exit 2; fi
+        rc=0
+        uv run --frozen --no-dev ouroborosast run --target "${TARGET}" "${scanner_args[@]}" "${FAIL_FLAG}" || rc=$?
+        {
+          echo "sarif=${GITHUB_ACTION_PATH}/.ouroborosast/out/triaged.sarif"
+          echo "report=${GITHUB_ACTION_PATH}/.ouroborosast/out/report.json"
+          echo "stop-reason=$(jq -r .stop_reason .ouroborosast/out/report.json 2>/dev/null || echo error)"
+        } >> "${GITHUB_OUTPUT}"
+        exit "${rc}"

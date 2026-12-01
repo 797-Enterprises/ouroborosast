@@ -1,0 +1,1018 @@
+"""The tuning loop.
+
+for i in 0..N:
+    evaluate   scan with effective ruleset -> triage (LLM) -> classify (OPA)
+               independent LLM scan (once, cached) -> verify (LLM) -> classify (OPA)
+               match -> metrics
+    decide     OPA loop policy: converged | max_iterations | stalled | continue
+    improve    per noisy rule:  tune (LLM) -> validate -> judge (LLM) -> OPA -> write override
+               per FN cluster:  author (LLM) -> validate -> judge (LLM) -> OPA -> write custom rule
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from collections import defaultdict
+from collections.abc import Awaitable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from . import agents
+from . import rift as rift_mod
+from . import snyk as snyk_mod
+from .config import HarnessConfig
+from .llm import LLM, BudgetExceeded, LLMRefusal
+from .matching import family, match, match_snyk
+from .models import (
+    Candidate,
+    Decision,
+    Finding,
+    IterationMetrics,
+    JudgeOutput,
+    ProposalRecord,
+    RunEvent,
+    SanitizerOutput,
+    TriageRecord,
+)
+from .opengrep import OpenGrep
+from .policy import PolicyEngine
+from .rules import Ruleset, dump_rule, new_rule_facts, normalise_ext
+from .sarif import annotate, load_findings
+from .source import iter_source_files
+from .suppressions import Ledger, LedgerEntryStatus, SuppressionOutcome, propose
+from .validation import Validator
+
+log = logging.getLogger(__name__)
+
+EventLevel = Literal["info", "accept", "reject", "warn"]
+
+_SKIPPED_JUDGE = JudgeOutput(
+    decision="reject",
+    posture_impact="neutral",
+    overfitting_risk="high",
+    generalizes=False,
+    concerns=["judge not consulted: deterministic validation failed"],
+    rationale="skipped",
+)
+
+
+class Evaluation(BaseModel):
+    iteration: int
+    sarif: Path
+    findings: list[Finding]
+    triage: dict[str, TriageRecord]
+    metrics: IterationMetrics
+
+
+class LoopResult(BaseModel):
+    """Everything a run produced. Saved as ``run.json`` so reports can be re-rendered."""
+
+    evaluations: list[Evaluation]
+    proposals: list[ProposalRecord]
+    candidates: list[Candidate]
+    stop_reason: str
+    usage: dict[str, Any]
+    final_sarif: Path | None = None
+    events: list[RunEvent] = Field(default_factory=list)
+    started_at: str = ""
+    duration_s: float = 0.0
+    settings: dict[str, Any] = Field(default_factory=dict)  # resolved config at run time
+    suppression_outcomes: list[SuppressionOutcome] = Field(default_factory=list)  # new candidates this run
+    ledger_status: list[LedgerEntryStatus] = Field(default_factory=list)  # every ledger entry vs final scan
+    snyk: snyk_mod.SnykScan | None = None
+    snyk_metrics: IterationMetrics | None = None
+    sca: snyk_mod.ScaScan | None = None
+    sca_suppressed: list[str] = Field(default_factory=list)  # SCA finding keys covered by the ledger
+    sanitizers: list[snyk_mod.SanitizerProposal] = Field(default_factory=list)
+    coverage: dict[str, int] = Field(default_factory=dict)  # confirmed vulns by which scanner reports them
+    sanitizer_checks: list[dict[str, Any]] = Field(default_factory=list)  # standalone sanitizer-check passes
+
+
+@dataclass
+class Harness:
+    cfg: HarnessConfig
+    llm: LLM
+    og: OpenGrep
+    policy: PolicyEngine
+    candidates: list[Candidate] | None = None
+    attempts: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    closed: set[str] = field(default_factory=set)  # targets that are done (infeasible / exhausted)
+    proposals: list[ProposalRecord] = field(default_factory=list)
+    events: list[RunEvent] = field(default_factory=list)
+    snyk: snyk_mod.SnykScan | None = None
+    sca: snyk_mod.ScaScan | None = None
+    sanitizers: list[snyk_mod.SanitizerProposal] = field(default_factory=list)
+    _sanitizers_done: bool = False
+    write_sanitizers: bool = True  # False = check mode: validate OpenGrep renderings but write nothing
+    _t0: float = field(default_factory=time.monotonic)
+
+    @property
+    def snyk_cli(self) -> snyk_mod.SnykCode:
+        return snyk_mod.SnykCode(self.cfg.snyk_bin, self.cfg.snyk_org)
+
+    def event(self, phase: str, message: str, iteration: int | None = None, level: EventLevel = "info") -> None:
+        self.events.append(
+            RunEvent(
+                t=round(time.monotonic() - self._t0, 2),
+                iteration=iteration,
+                phase=phase,
+                message=message,
+                level=level,
+            )
+        )
+
+    @property
+    def target(self) -> Path:
+        return self.cfg.target.resolve()
+
+    def _iter_dir(self, i: int) -> Path:
+        d = self.cfg.out_dir / f"iter-{i}"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    # ---- evaluate -------------------------------------------------------------------
+    async def classify(self, records: list[TriageRecord]) -> None:
+        cls = self.policy.classifications(
+            [
+                {
+                    "key": r.finding_key,
+                    "verdict": r.verdict,
+                    "confidence": r.confidence,
+                    "sanitization_found": r.sanitization_found,
+                    "attack_feasible": r.attack_feasible,
+                    "evidence_level": r.evidence_level,
+                }
+                for r in records
+            ]
+        )
+        for r in records:
+            r.classification = cls.get(r.finding_key, "tp")  # type: ignore[assignment]
+
+    async def evaluate(self, i: int) -> Evaluation:
+        out = self._iter_dir(i)
+        ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
+        effective = ruleset.materialise(self.cfg.work_dir / "effective")
+        sarif = await asyncio.to_thread(
+            self.og.scan, [effective], self.target, out / "opengrep.sarif", self.cfg.exclude
+        )
+        findings = load_findings(sarif, ruleset.ids)
+        rule_text = {rid: dump_rule(e.rule) for rid, e in ruleset.entries.items()}
+        log.info("iteration %d: %d OpenGrep findings from %d rules", i, len(findings), len(ruleset.ids))
+        origins = {
+            o: sum(1 for e in ruleset.entries.values() if e.origin == o) for o in ("baseline", "override", "custom")
+        }
+        self.event(
+            "scan",
+            f"OpenGrep: {len(findings)} findings from {len(ruleset.ids)} rules "
+            f"({origins['baseline']} baseline, {origins['override']} tuned, {origins['custom']} custom)",
+            i,
+        )
+
+        records = await self._triage_with_ledger(findings, rule_text, i, "OpenGrep")
+        triage = {r.finding_key: r for r in records}
+        counts = {c: sum(1 for r in records if r.classification == c) for c in ("tp", "fp", "review")}
+        self.event(
+            "triage",
+            f"LLM triage: {counts['tp']} true positive, {counts['fp']} false positive, {counts['review']} review",
+            i,
+        )
+
+        if "snyk-code" in self.cfg.scanners and self.snyk is None:
+            await self.evaluate_snyk(i)
+        if "snyk-sca" in self.cfg.scanners and self.sca is None:
+            await self.evaluate_sca(i)
+        if self.candidates is None:
+            self.candidates = await self._independent_scan()
+        match(self.candidates, findings, self.cfg.match_line_tolerance)
+        if self.snyk is not None:
+            match_snyk(self.candidates, self.snyk.findings, self.cfg.match_line_tolerance)
+
+        metrics = IterationMetrics.compute(i, records, self.candidates)
+        self.event(
+            "metrics",
+            f"FP rate {metrics.fp_rate:.0%}, FN rate {metrics.fn_rate:.0%} "
+            f"({metrics.false_negatives} confirmed vulnerabilities not covered)",
+            i,
+        )
+        _dump(out / "findings.json", [f.model_dump() | {"key": f.key} for f in findings])
+        _dump(out / "triage.json", [r.model_dump() for r in records])
+        _dump(out / "candidates.json", [c.model_dump() | {"confirmed": c.confirmed} for c in self.candidates])
+        _dump(out / "metrics.json", metrics.model_dump())
+        return Evaluation(iteration=i, sarif=sarif, findings=findings, triage=triage, metrics=metrics)
+
+    async def _triage_with_ledger(
+        self, findings: list[Finding], rule_text: dict[str, str], i: int, scanner: str, task: str = "triage"
+    ) -> list[TriageRecord]:
+        """Triage findings, except those an approved ledger entry already covers.
+
+        Approved suppressions skip triage: the decision is already made and reviewed, which
+        saves cost and keeps verdicts stable across iterations.
+        """
+        ledger = Ledger.load(self.cfg.suppressions_path)
+        applied = ledger.applicable(findings, date.today())
+        to_triage = [f for f in findings if f.key not in applied]
+        records = await agents.triage(self.llm, self.target, to_triage, rule_text, self.cfg.context_lines, task=task)
+        await self.classify(records)
+        for f in findings:
+            if (e := applied.get(f.key)) is not None:
+                records.append(
+                    TriageRecord(
+                        finding_key=f.key,
+                        verdict="false_positive",
+                        confidence=e.confidence,
+                        rationale=f"Suppressed by {e.id} (approved by {e.approved_by}, expires {e.expires_at}): "
+                        f"{e.justification}",
+                        fp_reason=e.fp_reason,
+                        classification="fp",
+                        suppressed_by=e.id,
+                    )
+                )
+        mine = [r for r in ledger.health(findings, date.today()) if r.health != "stale"]
+        if mine:
+            counts = {h: sum(1 for r in mine if r.health == h) for h in ("applied", "proposed", "expired")}
+            self.event(
+                "ledger",
+                f"{scanner}: ledger applied {counts['applied']}, {counts['proposed']} awaiting approval, "
+                f"{counts['expired']} expired",
+                i,
+            )
+        return records
+
+    async def evaluate_snyk(self, i: int) -> None:
+        """Scan with Snyk Code once per run (its rules can't change) and triage the results."""
+        out = self._iter_dir(i)
+        sarif = await asyncio.to_thread(self.snyk_cli.scan, self.target, out / "snyk.sarif")
+        findings, rules, ignored, excluded, ignored_findings = snyk_mod.load(sarif, self.target, self.cfg.exclude)
+        self.event(
+            "scan",
+            f"Snyk Code: {len(findings)} open findings ({ignored} already ignored in Snyk, {excluded} outside scope)",
+            i,
+        )
+        records = await self._triage_with_ledger(findings, rules, i, "Snyk Code", task="triage:snyk")
+        counts = {c: sum(1 for r in records if r.classification == c) for c in ("tp", "fp", "review")}
+        self.event(
+            "triage",
+            f"Snyk Code triage: {counts['tp']} true positive, {counts['fp']} false positive, {counts['review']} review",
+            i,
+        )
+        self.snyk = snyk_mod.SnykScan(
+            sarif=sarif,
+            findings=findings,
+            triage={r.finding_key: r for r in records},
+            rules=rules,
+            ignored_in_snyk=ignored,
+            excluded=excluded,
+            ignored=[f for f, _ in ignored_findings],
+            ignored_why={f.key: why for f, why in ignored_findings},
+        )
+        _dump(out / "snyk-findings.json", [f.model_dump() | {"key": f.key} for f in findings])
+        _dump(out / "snyk-triage.json", [r.model_dump() for r in records])
+
+    async def evaluate_sca(self, i: int) -> None:
+        """Snyk Open Source once per run. Dependency results are reported and gated, not triaged:
+        a vulnerable version is a fact about the manifest, not a code pattern a model adjudicates."""
+        cli = snyk_mod.SnykSCA(
+            self.cfg.snyk_bin,
+            self.cfg.snyk_org,
+            tuple(self.cfg.snyk_sca_args),
+            env=tuple(self.cfg.snyk_sca_env.items()),
+        )
+        sarif, err = await asyncio.to_thread(cli.scan, self.target, self.cfg.out_dir)
+        if sarif is None:
+            self.sca = snyk_mod.ScaScan(sarif=None, error=err)
+            self.event("scan", f"Snyk Open Source: not run ({err})", i, "warn")
+            return
+        issues, findings = snyk_mod.load_sca(sarif, self.cfg.exclude)
+        self.sca = snyk_mod.ScaScan(sarif=sarif, issues=issues, findings=findings)
+        c = self.sca.counts()
+        fixable = sum(1 for x in issues if x.fix)
+        self.event(
+            "scan",
+            f"Snyk Open Source: {len(issues)} vulnerable dependency path(s) - {c['critical']} critical, "
+            f"{c['high']} high, {c['medium']} medium, {c['low']} low; {fixable} with an upgrade fix",
+            i,
+        )
+
+    def snyk_metrics(self, i: int) -> IterationMetrics | None:
+        if self.snyk is None or self.candidates is None:
+            return None
+        view = [c.model_copy(update={"covered_by": c.covered_by_snyk}) for c in self.candidates]
+        return IterationMetrics.compute(i, list(self.snyk.triage.values()), view)
+
+    async def _rift_review(self) -> list[Candidate]:
+        """RIFT defines the FN baseline; a separate LLM pass verifies every finding."""
+        if self.cfg.rift_results is not None:
+            source = self.cfg.rift_results.expanduser()
+            how = f"existing results {source.name}"
+        else:
+            r = rift_mod.Rift(self.cfg.snyk_bin, self.cfg.snyk_org, self.cfg.rift_focus, self.cfg.rift_timeout_s)
+            self.event("rift", "Running snyk rift test (this can take a while)")
+            source = await asyncio.to_thread(r.scan, self.target, self._iter_dir(0) / "rift.sarif")
+            how = "snyk rift test"
+        cands = rift_mod.load(source, self.target, self.cfg.exclude)
+        mode = "full LLM adjudication" if self.cfg.rift_verify == "adjudicate" else "CWE classification only"
+        self.event("rift", f"RIFT ({how}): {len(cands)} findings in scope; {mode} with {self.cfg.model}")
+        eligible = self.policy.eligible([{"key": c.finding.key, "confidence": c.confidence} for c in cands])
+        to_verify = [c for c in cands if c.finding.key in eligible]
+        if self.cfg.rift_verify == "adjudicate":
+            verdicts = await agents.verify_candidates(self.llm, self.target, to_verify, self.cfg.context_lines)
+        else:
+            verdicts = await agents.classify_candidates(self.llm, to_verify)
+        await self.classify(verdicts)
+        by_key = {v.finding_key: v for v in verdicts}
+        for c in to_verify:
+            c.verified = by_key.get(c.finding.key)
+        n = sum(c.confirmed for c in cands)
+        self.event("rift", f"RIFT review: {len(cands)} findings, {n} confirmed by verification")
+        log.info("RIFT: %d findings, %d confirmed", len(cands), n)
+        return cands
+
+    async def _independent_scan(self) -> list[Candidate]:
+        if self.cfg.independent_scanner == "rift":
+            return await self._rift_review()
+        files = list(
+            iter_source_files(
+                self.target, self.cfg.llm_scan_extensions, self.cfg.exclude, self.cfg.llm_scan_max_file_bytes
+            )
+        )
+        log.info("independent LLM scan over %d files", len(files))
+        self.event("llm-scan", f"Independent LLM review of {len(files)} files")
+        cands = await agents.scan(self.llm, self.target, files)
+        eligible = self.policy.eligible([{"key": c.finding.key, "confidence": c.confidence} for c in cands])
+        to_verify = [c for c in cands if c.finding.key in eligible]
+        verdicts = await agents.triage(
+            self.llm,
+            self.target,
+            [c.finding for c in to_verify],
+            {c.finding.rule_id: "(reported by an independent manual review; no rule)" for c in to_verify},
+            self.cfg.context_lines,
+            task="verify",
+        )
+        await self.classify(verdicts)
+        by_key = {v.finding_key: v for v in verdicts}
+        for c in to_verify:
+            c.verified = by_key.get(c.finding.key)
+        log.info("LLM scan: %d candidates, %d confirmed", len(cands), sum(c.confirmed for c in cands))
+        self.event(
+            "llm-scan",
+            f"LLM review: {len(cands)} candidates, {len(to_verify)} above confidence floor, "
+            f"{sum(c.confirmed for c in cands)} confirmed by verification",
+        )
+        return cands
+
+    # ---- improve --------------------------------------------------------------------
+    def open_tune_targets(self, ev: Evaluation) -> dict[str, list[Finding]]:
+        noisy: dict[str, list[Finding]] = defaultdict(list)
+        for f in ev.findings:
+            if ev.triage[f.key].classification == "fp":
+                noisy[f.rule_id].append(f)
+        return {
+            rid: fs for rid, fs in sorted(noisy.items(), key=lambda kv: -len(kv[1])) if f"tune:{rid}" not in self.closed
+        }
+
+    def open_author_targets(self) -> dict[str, list[Candidate]]:
+        clusters: dict[str, list[Candidate]] = defaultdict(list)
+        for c in self.candidates or []:
+            if c.confirmed and not c.covered_by:
+                clusters[family(c.verified.cwe if c.verified and c.verified.cwe else c.finding.cwe[0])].append(c)
+        return {k: v for k, v in clusters.items() if f"author:{k}" not in self.closed}
+
+    def _attempt(self, key: str, reason: str) -> None:
+        self.attempts[key].append(reason)
+        if len(self.attempts[key]) >= self.cfg.max_attempts_per_target:
+            self.closed.add(key)
+
+    async def improve(self, ev: Evaluation) -> int:
+        ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
+        validator = Validator(self.og, self.target, self.cfg.exclude, self.cfg.match_line_tolerance)
+        tunes = list(self.open_tune_targets(ev).items())[: self.cfg.max_tunes_per_iteration]
+        authors = list(self.open_author_targets().items())[: self.cfg.max_new_rules_per_iteration]
+        self.event(
+            "improve",
+            f"Proposing changes: {len(tunes)} noisy rule(s) to tune, {len(authors)} missed class(es) to author",
+            ev.iteration,
+        )
+        sanitizer_jobs = self._sanitizer_targets(ev, ruleset)
+        if sanitizer_jobs:
+            by = {sc: sum(1 for j in sanitizer_jobs if j[0] == sc) for sc in ("snyk-code", "opengrep")}
+            self.event(
+                "improve",
+                f"Sanitizer search: {by['snyk-code']} Snyk Code rule group(s), {by['opengrep']} OpenGrep taint rule(s)",
+                ev.iteration,
+            )
+        results = await asyncio.gather(
+            *(self._sanitizer_one(ev, ruleset, validator, sc, rid, fps, why) for sc, rid, fps, why in sanitizer_jobs),
+            *(self._traced(ev, rid, self._tune_one(ev, ruleset, validator, rid, fps)) for rid, fps in tunes),
+            *(
+                self._traced(ev, cluster, self._author_one(ev, ruleset, validator, cluster, misses))
+                for cluster, misses in authors
+            ),
+        )
+        return sum(results)
+
+    async def _traced(self, ev: Evaluation, target: str, work: Awaitable[int]) -> int:
+        accepted = await work
+        rec = next((p for p in reversed(self.proposals) if p.iteration == ev.iteration and p.target == target), None)
+        if rec is not None:
+            what = "tune" if rec.kind == "tune" else "new rule"
+            name = rec.rule_id or target
+            if rec.accepted:
+                self.event("decision", f"ACCEPTED {what} {name}: {rec.summary}", ev.iteration, "accept")
+            else:
+                why = "; ".join(rec.decision.reasons[:3]) if rec.decision else "no decision"
+                self.event("decision", f"rejected {what} {name}: {why}", ev.iteration, "reject")
+        return accepted
+
+    def _sanitizer_targets(
+        self, ev: Evaluation, ruleset: Ruleset
+    ) -> list[tuple[str, str, list[Finding], dict[str, str]]]:
+        """Groups of safe-judged taint findings that may share a sanitizing function.
+
+        Snyk Code (once per run): triaged false positives plus findings already ignored in
+        Snyk, whose justifications are the evidence. OpenGrep (each iteration, once per rule):
+        false positives of taint-mode rules where triage found the input sanitised.
+        """
+        jobs: list[tuple[str, str, list[Finding], dict[str, str]]] = []
+        if self.snyk is not None and not self._sanitizers_done:
+            self._sanitizers_done = True
+            groups: dict[str, list[Finding]] = defaultdict(list)
+            why: dict[str, str] = {}
+            for f in self.snyk.findings:
+                t = self.snyk.triage.get(f.key)
+                if t is not None and t.classification == "fp" and not t.suppressed_by and f.flow:
+                    groups[f.rule_id].append(f)
+                    why[f.key] = f"triage: {t.fp_reason or ''} {t.rationale}"
+            for f in self.snyk.ignored:
+                if f.flow:
+                    groups[f.rule_id].append(f)
+                    why[f.key] = f"ignored in Snyk: {self.snyk.ignored_why.get(f.key, '')}"
+            for rid, fs in sorted(groups.items(), key=lambda kv: -len(kv[1]))[: self.cfg.max_sanitizer_proposals]:
+                jobs.append(("snyk-code", rid, fs, {f.key: why[f.key] for f in fs}))
+        og_groups: dict[str, list[Finding]] = defaultdict(list)
+        for f in ev.findings:
+            t = ev.triage.get(f.key)
+            entry = ruleset.get(f.rule_id)
+            if (
+                t is not None
+                and t.classification == "fp"
+                and t.sanitization_found == "yes"
+                and entry is not None
+                and entry.rule.get("mode") == "taint"
+                and f"sanitize:{f.rule_id}" not in self.closed
+            ):
+                og_groups[f.rule_id].append(f)
+        for rid, fs in sorted(og_groups.items(), key=lambda kv: -len(kv[1]))[: self.cfg.max_sanitizer_proposals]:
+            self.closed.add(f"sanitize:{rid}")
+            jobs.append(("opengrep", rid, fs, {f.key: f"triage: {ev.triage[f.key].rationale}" for f in fs}))
+        return jobs
+
+    async def _sanitizer_one(
+        self,
+        ev: Evaluation,
+        ruleset: Ruleset,
+        validator: Validator,
+        scanner: str,
+        rid: str,
+        fps: list[Finding],
+        why: dict[str, str],
+    ) -> int:
+        i = ev.iteration
+        try:
+            out = await agents.sanitizer(self.llm, self.target, fps, why, self.cfg.context_lines)
+        except LLMRefusal as e:
+            self.event("decision", f"rejected sanitizer for {rid}: proposer declined ({e})", i, "reject")
+            return 0
+        covered = [fps[k] for k in out.clears if 0 <= k < len(fps)]
+        checks = snyk_mod.check(self.target, out, covered, self.cfg.exclude, require_rule_keys=scanner == "snyk-code")
+        verdict = _SKIPPED_JUDGE
+        det_ok = bool(
+            out.feasible and covered and not checks.errors and checks.fqn_ends_with_name and checks.first_party
+        )
+        if det_ok:
+            evidence = "Findings it would clear:\n" + "\n".join(
+                f"- {f.location} {f.rule_id}: flow {' -> '.join(f.flow[:15])}; {why.get(f.key, '')[:300]}"
+                for f in covered
+            )
+            try:
+                verdict = await agents.judge_sanitizer(
+                    self.llm, self.target, out, checks.model_dump_json(indent=2), evidence
+                )
+            except LLMRefusal as e:
+                verdict = _SKIPPED_JUDGE.model_copy(update={"concerns": [f"judge declined: {e}"]})
+        decision = self.policy.snyk_sanitizer(
+            {
+                "feasible": out.feasible,
+                "checks": checks.model_dump(),
+                "clears": [f.key for f in covered],
+                "judge": verdict.model_dump(mode="json"),
+            }
+        )
+        # When the proposer finds no sanitizer, its explanation is the reason; check failures
+        # on empty fields would only be noise.
+        reasons = (
+            [f"no first-party sanitizer: {out.reasoning[:400]}"]
+            if not out.feasible
+            else list(decision["reasons"]) + checks.errors
+        )
+        accepted = bool(decision["allow"])
+        if accepted and scanner == "opengrep":
+            accepted, extra = await self._apply_og_sanitizer(ev, ruleset, validator, rid, out, covered, verdict)
+            reasons += extra
+        ignored = sum(1 for f in covered if self.snyk is not None and f.key in self.snyk.ignored_why)
+        fqn = out.fully_qualified_name or out.function_name
+        key = f"{scanner}|{rid}|{fqn}|{out.sanitizer_type}|{sorted(out.rule_keys)}"
+        sid = "san-" + hashlib.sha256(key.encode()).hexdigest()[:10]
+        prop = snyk_mod.SanitizerProposal(
+            id=sid,
+            scanner=scanner,
+            rule_id=rid,
+            evidence=", ".join(
+                x for x, n in (("false positives", len(covered) - ignored), ("Snyk ignores", ignored)) if n
+            ),
+            fully_qualified_name=out.fully_qualified_name or out.function_name or "(none)",
+            function_name=out.function_name,
+            defined_in=out.defined_in,
+            type=out.sanitizer_type,
+            rule_keys=out.rule_keys if scanner == "snyk-code" else [],
+            language=snyk_mod.language(rid) if scanner == "snyk-code" else "",
+            clears=[f.fingerprint for f in covered],
+            clears_locations=[f.location for f in covered],
+            reasoning=out.reasoning,
+            judge=verdict if det_ok else None,
+            decision_reasons=reasons,
+            accepted=accepted,
+        )
+        self.sanitizers.append(prop)
+        where = "Snyk Code custom sanitizer" if scanner == "snyk-code" else "OpenGrep pattern-sanitizers"
+        if prop.accepted:
+            tail = (
+                "needs a person to create it in Snyk" if scanner == "snyk-code" else "written as a tuned rule override"
+            )
+            self.event(
+                "decision",
+                f"{'PROPOSED' if scanner == 'snyk-code' else 'ACCEPTED'} {where} {prop.fully_qualified_name} "
+                f"for {rid.rsplit('.', 1)[-1]}: clears {len(covered)} finding(s); {tail}",
+                i,
+                "accept",
+            )
+            return 1
+        short = "; ".join(reasons[:3]) or (out.reasoning[:200] if not out.feasible else "")
+        self.event("decision", f"rejected {where} for {rid.rsplit('.', 1)[-1]}: {short}", i, "reject")
+        return 0
+
+    async def _apply_og_sanitizer(
+        self,
+        ev: Evaluation,
+        ruleset: Ruleset,
+        validator: Validator,
+        rid: str,
+        out: SanitizerOutput,
+        covered: list[Finding],
+        verdict: JudgeOutput,
+    ) -> tuple[bool, list[str]]:
+        """Render an approved sanitizer into the OpenGrep taint rule and run the normal tune gates."""
+        entry = ruleset.get(rid)
+        if entry is None:
+            return False, ["rule no longer in the ruleset"]
+        name = out.function_name.strip()
+        rule = json.loads(json.dumps(entry.rule))
+        san = {"pattern-either": [{"pattern": f"{name}(...)"}, {"pattern": f"$OBJ.{name}(...)"}]}
+        rule["pattern-sanitizers"] = [*(rule.get("pattern-sanitizers") or []), san]
+        test_code = entry.upstream_test.read_text(errors="replace") if entry.upstream_test else ""
+        ext = entry.upstream_test.suffix if entry.upstream_test else ".js"
+        previous = [f for f in ev.findings if f.rule_id == rid]
+        fp_keys = {f.key for f in covered}
+        tuned, report, _new = await asyncio.to_thread(
+            validator.tune, rid, entry.rule, dump_rule(rule), test_code, ext, entry.upstream_test, previous, fp_keys
+        )
+        rec = ProposalRecord(
+            kind="tune", iteration=ev.iteration, target=rid, rule_id=rid,
+            summary=f"pattern-sanitizers += {name}(...) (sanitizer candidate)", reasoning=out.reasoning,
+            before_rule=dump_rule(entry.rule), after_rule=dump_rule(rule), test_code=test_code or None,
+            targets=[f.location for f in covered], validation=report, judge=verdict,
+        )  # fmt: skip
+        # The rule's upstream tests double as the proposal tests: every `ruleid:` case must
+        # still match. A rule without upstream tests can't prove that, so the gate denies it.
+        decision = self.policy.rule_change(
+            {"validation": report.model_dump(mode="json"), "judge": verdict.model_dump(mode="json")}
+        )
+        rec.decision = Decision.model_validate(decision)
+        self.proposals.append(rec)
+        if rec.decision.allow and tuned is not None:
+            if self.write_sanitizers:
+                ruleset.write_override(rid, tuned, test_code or f"// ok: {entry.id}\n", ext)
+            else:
+                rec.summary += " [check mode: validated, not written]"
+            rec.accepted = True
+            return True, []
+        return False, [f"OpenGrep tune gate: {r}" for r in rec.decision.reasons]
+
+    async def _tune_one(
+        self, ev: Evaluation, ruleset: Ruleset, validator: Validator, rid: str, fps: list[Finding]
+    ) -> int:
+        key = f"tune:{rid}"
+        entry = ruleset.get(rid)
+        rec = ProposalRecord(kind="tune", iteration=ev.iteration, target=rid, rule_id=rid)
+        self.proposals.append(rec)
+        if entry is None:
+            self.closed.add(key)
+            return 0
+        rec.before_rule = dump_rule(entry.rule)
+        rec.targets = [f.location for f in fps]
+        previous = [f for f in ev.findings if f.rule_id == rid]
+        fp_keys = {f.key for f in fps}
+        tps = [(f, ev.triage.get(f.key)) for f in previous if f.key not in fp_keys]
+        try:
+            prop = await agents.tune(
+                self.llm,
+                self.target,
+                entry.rule,
+                entry.baseline_rule,
+                entry.upstream_test.read_text(errors="replace") if entry.upstream_test else None,
+                [(f, ev.triage[f.key]) for f in fps],
+                tps,
+                self.attempts[key],
+                self.cfg.context_lines,
+            )
+        except LLMRefusal as e:
+            self._attempt(key, f"proposer declined: {e}")
+            return 0
+        rec.summary = prop.summary or prop.reasoning[:300]
+        rec.reasoning = prop.reasoning
+        rec.test_code = prop.test_code or None
+        if not prop.can_tune:
+            self.closed.add(key)
+            rec.decision = Decision(allow=False, reasons=[f"proposer: not tunable - {prop.reasoning[:300]}"])
+            return 0
+
+        rule, report, new_hits = await asyncio.to_thread(
+            validator.tune,
+            rid,
+            entry.rule,
+            prop.rule_yaml,
+            prop.test_code,
+            prop.test_file_extension,
+            entry.upstream_test,
+            previous,
+            fp_keys,
+        )
+        rec.validation = report
+        rec.after_rule = dump_rule(rule) if rule else prop.rule_yaml
+        if new_hits:
+            report.new_findings_fp = await self._count_fp(new_hits, rule)
+        deterministic_ok = (
+            rule is not None
+            and report.schema_valid
+            and report.opengrep_valid
+            and (report.upstream_tests is None or report.upstream_tests.passed)
+            and report.proposal_tests is not None
+            and report.proposal_tests.passed
+            and not report.tps_lost
+            and report.fps_removed
+        )
+        verdict = _SKIPPED_JUDGE
+        if deterministic_ok and rule is not None:
+            evidence = _tune_evidence(fps, ev.triage, previous, report.fps_removed)
+            try:
+                verdict = await agents.judge(
+                    self.llm, "tune", entry.rule, rule, prop.test_code, report, evidence, rec.summary
+                )
+            except LLMRefusal as e:
+                verdict = _SKIPPED_JUDGE.model_copy(update={"concerns": [f"judge declined: {e}"]})
+        rec.judge = verdict
+        decision = self.policy.rule_change(
+            {"validation": report.model_dump(mode="json"), "judge": verdict.model_dump(mode="json")}
+        )
+        rec.decision = Decision.model_validate(decision)
+        if rec.decision.allow and rule is not None:
+            ruleset.write_override(rid, rule, prop.test_code, normalise_ext(prop.test_file_extension))
+            rec.accepted = True
+            self.attempts.pop(key, None)
+            log.info("accepted tuning for %s: removed %d FP", rid, len(report.fps_removed))
+            return 1
+        self._attempt(key, "; ".join(rec.decision.reasons + verdict.concerns)[:800])
+        return 0
+
+    async def _author_one(
+        self, ev: Evaluation, ruleset: Ruleset, validator: Validator, cluster: str, misses: list[Candidate]
+    ) -> int:
+        key = f"author:{cluster}"
+        rec = ProposalRecord(
+            kind="new_rule", iteration=ev.iteration, target=cluster, targets=[c.finding.location for c in misses]
+        )
+        self.proposals.append(rec)
+        related = [
+            f"- {rid}: {str(e.rule.get('message', ''))[:160]}"
+            for rid, e in ruleset.entries.items()
+            if any(family(c) == cluster for c in _rule_cwes(e.rule))
+        ][:25]
+        try:
+            prop = await agents.author(
+                self.llm, self.target, cluster, misses, related, self.attempts[key], self.cfg.context_lines
+            )
+        except LLMRefusal as e:
+            self._attempt(key, f"author declined: {e}")
+            return 0
+        rec.summary = prop.summary or prop.feasibility_reasoning[:300]
+        rec.reasoning = prop.feasibility_reasoning
+        rec.test_code = prop.test_code or None
+        if not prop.feasible:
+            self.closed.add(key)
+            rec.decision = Decision(allow=False, reasons=[f"author: not feasible - {prop.feasibility_reasoning[:300]}"])
+            return 0
+
+        rule, report, on_target, others = await asyncio.to_thread(
+            validator.new_rule, prop.rule_yaml, prop.test_code, prop.test_file_extension, misses
+        )
+        rec.validation = report
+        rec.after_rule = dump_rule(rule) if rule else prop.rule_yaml
+        rec.rule_id = str(rule.get("id")) if rule else None
+        if others and rule is not None:
+            report.new_findings_fp = await self._count_fp(others, rule)
+        deterministic_ok = (
+            rule is not None
+            and report.schema_valid
+            and report.opengrep_valid
+            and report.proposal_tests is not None
+            and report.proposal_tests.passed
+            and report.targeted_hit
+        )
+        verdict = _SKIPPED_JUDGE
+        if deterministic_ok and rule is not None:
+            evidence = (
+                "Target false negatives:\n"
+                + "\n".join(f"- {c.finding.location} {c.title}: {c.description}" for c in misses)
+                + f"\nRule hits on targets: {[h.location for h in on_target]}"
+                + f"\nOther hits: {[h.location for h in others]}"
+            )
+            try:
+                verdict = await agents.judge(
+                    self.llm, "new_rule", None, rule, prop.test_code, report, evidence, rec.summary
+                )
+            except LLMRefusal as e:
+                verdict = _SKIPPED_JUDGE.model_copy(update={"concerns": [f"judge declined: {e}"]})
+        rec.judge = verdict
+        decision = self.policy.new_rule(
+            {
+                "feasible": prop.feasible,
+                "facts": new_rule_facts(rule or {}),
+                "existing_ids": ruleset.ids,
+                "validation": report.model_dump(mode="json"),
+                "judge": verdict.model_dump(mode="json"),
+            }
+        )
+        rec.decision = Decision.model_validate(decision)
+        if rec.decision.allow and rule is not None:
+            ruleset.write_custom(rule, prop.test_code, normalise_ext(prop.test_file_extension))
+            rec.accepted = True
+            self.attempts.pop(key, None)
+            log.info("accepted new rule %s for %s", rule["id"], cluster)
+            return 1
+        self._attempt(key, "; ".join(rec.decision.reasons + verdict.concerns)[:800])
+        return 0
+
+    async def _count_fp(self, hits: list[Finding], rule: dict[str, Any] | None) -> int:
+        text = {h.rule_id: dump_rule(rule) if rule else "" for h in hits}
+        recs = await agents.triage(self.llm, self.target, hits, text, self.cfg.context_lines, task="triage:new")
+        await self.classify(recs)
+        # Hits that land on a confirmed LLM finding are true positives by construction.
+        confirmed = [c for c in self.candidates or [] if c.confirmed]
+        fps = 0
+        for h, r in zip(hits, recs, strict=True):
+            on_confirmed = any(
+                c.finding.path == h.path and abs(c.finding.start_line - h.start_line) <= 3 for c in confirmed
+            )
+            fps += int(r.classification == "fp" and not on_confirmed)
+        return fps
+
+    async def sanitizer_check(self) -> dict[str, Any]:
+        """Sanitizer search on its own: scan, triage, search both scanners. No independent review,
+        no tuning loop. Returns the check record that is attached to the target's run report."""
+        started = datetime.now(UTC).isoformat(timespec="seconds")
+        self._t0 = time.monotonic()
+        self.candidates = []  # the search doesn't need the FN baseline
+        self.event("sanitizer-check", f"Sanitizer check started: scanners {', '.join(self.cfg.scanners)}")
+        ev = await self.evaluate(0)
+        ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
+        validator = Validator(self.og, self.target, self.cfg.exclude, self.cfg.match_line_tolerance)
+        jobs = self._sanitizer_targets(ev, ruleset)
+        og_fps = sum(1 for t in ev.triage.values() if t.classification == "fp")
+        og_sanitised = sum(1 for t in ev.triage.values() if t.classification == "fp" and t.sanitization_found == "yes")
+        self.event(
+            "sanitizer-check",
+            f"OpenGrep: {og_fps} FP(s), {og_sanitised} judged sanitised; Snyk Code: "
+            f"{sum(1 for t in (self.snyk.triage.values() if self.snyk else []) if t.classification == 'fp')} FP(s), "
+            f"{len(self.snyk.ignored) if self.snyk else 0} already ignored in Snyk; {len(jobs)} group(s) searched",
+        )
+        await asyncio.gather(
+            *(self._sanitizer_one(ev, ruleset, validator, sc, rid, fps, why) for sc, rid, fps, why in jobs)
+        )
+        if any(sp.scanner == "snyk-code" for sp in self.sanitizers) and self.write_sanitizers:
+            snyk_mod.save_proposals(self.cfg.sanitizers_path, self.sanitizers)
+        return {
+            "at": started,
+            "duration_s": round(time.monotonic() - self._t0, 1),
+            "scanners": list(self.cfg.scanners),
+            "mode": "write" if self.write_sanitizers else "check (nothing written)",
+            "opengrep_findings": len(ev.findings),
+            "opengrep_fps": og_fps,
+            "opengrep_sanitised_fps": og_sanitised,
+            "snyk_findings": len(self.snyk.findings) if self.snyk else None,
+            "snyk_fps": sum(1 for t in self.snyk.triage.values() if t.classification == "fp") if self.snyk else None,
+            "snyk_ignored": len(self.snyk.ignored) if self.snyk else None,
+            "groups_searched": [{"scanner": sc, "rule_id": rid, "findings": len(fps)} for sc, rid, fps, _ in jobs],
+            "candidates": [sp.model_dump(mode="json") for sp in self.sanitizers],
+            "events": [e.model_dump() for e in self.events],
+            "usage": self.llm.usage.as_dict(),
+        }
+
+    # ---- drive ----------------------------------------------------------------------
+    async def run(self) -> LoopResult:
+        started = datetime.now(UTC).isoformat(timespec="seconds")
+        self._t0 = time.monotonic()
+        self.event("run", f"Run started: target {self.target.name}, up to {self.cfg.max_iterations} iteration(s)")
+        evaluations: list[Evaluation] = []
+        by_iteration: list[dict[str, Any]] = []
+        accepted_last = 0
+        stop = "max_iterations"
+        try:
+            for i in range(self.cfg.max_iterations + 1):
+                mark = self.llm.usage.snapshot()
+                try:
+                    stop_now = await self._iteration(i, evaluations, accepted_last)
+                finally:
+                    delta = self.llm.usage.snapshot().minus(mark)
+                    by_iteration.append({"iteration": i, **delta.as_dict()})
+                    self.event(
+                        "usage",
+                        f"Iteration {i} LLM usage: {delta.calls} calls (+{delta.cache_hits} cached), "
+                        f"{delta.input_tokens + delta.cache_read_tokens + delta.cache_write_tokens:,} in / "
+                        f"{delta.output_tokens:,} out tokens, ${delta.cost_usd:.2f}",
+                        i,
+                    )
+                if isinstance(stop_now, str):
+                    stop = stop_now
+                    break
+                accepted_last = stop_now
+        except BudgetExceeded as e:
+            log.error("%s", e)
+            self.event("policy", f"Stopped: {e}", level="warn")
+            stop = "budget"
+
+        outcomes: list[SuppressionOutcome] = []
+        ledger_status: list[LedgerEntryStatus] = []
+        if evaluations:
+            outcomes, ledger_status = self.update_ledger(evaluations[-1], started)
+
+        final_sarif = None
+        if evaluations:
+            last = evaluations[-1]
+            final_sarif = self.cfg.out_dir / "triaged.sarif"
+            annotate(
+                last.sarif,
+                final_sarif,
+                last.findings,
+                last.triage,
+                Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories).ids,
+            )
+        return LoopResult(
+            evaluations=evaluations,
+            proposals=self.proposals,
+            candidates=self.candidates or [],
+            stop_reason=stop,
+            usage={**self.llm.usage.as_dict(), "by_iteration": by_iteration},
+            final_sarif=final_sarif,
+            events=self.events,
+            started_at=started,
+            duration_s=round(time.monotonic() - self._t0, 1),
+            settings=self.cfg.model_dump(mode="json") | {"policy_digest": getattr(self.policy, "digest", "")},
+            suppression_outcomes=outcomes,
+            ledger_status=ledger_status,
+            snyk=self.snyk,
+            snyk_metrics=self.snyk_metrics(evaluations[-1].iteration) if evaluations else None,
+            sca=self.sca,
+            sca_suppressed=self._sca_suppressed(),
+            sanitizers=self.sanitizers,
+            coverage=self._coverage(),
+        )
+
+    def _sca_suppressed(self) -> list[str]:
+        if self.sca is None or not self.sca.findings:
+            return []
+        applied = Ledger.load(self.cfg.suppressions_path).applicable(self.sca.findings, date.today())
+        return sorted(applied)
+
+    def _coverage(self) -> dict[str, int]:
+        confirmed = [c for c in self.candidates or [] if c.confirmed]
+        if self.snyk is None:
+            return {
+                "opengrep": sum(bool(c.covered_by) for c in confirmed),
+                "neither": sum(not c.covered_by for c in confirmed),
+            }
+        return {
+            "both": sum(bool(c.covered_by and c.covered_by_snyk) for c in confirmed),
+            "opengrep_only": sum(bool(c.covered_by and not c.covered_by_snyk) for c in confirmed),
+            "snyk_only": sum(bool(c.covered_by_snyk and not c.covered_by) for c in confirmed),
+            "neither": sum(not c.covered_by and not c.covered_by_snyk for c in confirmed),
+        }
+
+    def update_ledger(self, last: Evaluation, run_id: str) -> tuple[list[SuppressionOutcome], list[LedgerEntryStatus]]:
+        ledger = Ledger.load(self.cfg.suppressions_path)
+        findings = list(last.findings) + (self.snyk.findings if self.snyk else [])
+        triage = dict(last.triage) | (self.snyk.triage if self.snyk else {})
+        pending = {fp for s in self.sanitizers if s.accepted for fp in s.clears}
+        outcomes: list[SuppressionOutcome] = []
+        if self.cfg.propose_suppressions:
+            outcomes = propose(
+                ledger,
+                self.policy,
+                findings,
+                triage,
+                self.proposals,
+                self.cfg.max_attempts_per_target,
+                date.today(),
+                evidence=f"run {run_id}, triage {self.cfg.model}",
+                sanitizer_pending=pending,
+            )
+        if any(sp.scanner == "snyk-code" for sp in self.sanitizers) and (
+            self.cfg.sanitizers_path.exists()
+            or any(sp.accepted and sp.scanner == "snyk-code" for sp in self.sanitizers)
+        ):
+            snyk_mod.save_proposals(self.cfg.sanitizers_path, self.sanitizers)
+        if self.snyk is not None:
+            snyk_mod.annotate(
+                self.snyk.sarif, self.cfg.out_dir / "snyk-triaged.sarif", self.snyk.findings, self.snyk.triage
+            )
+        ledger.touch(findings)
+        if ledger.entries or outcomes:
+            ledger.save()
+        by = {o: sum(1 for x in outcomes if x.outcome == o) for o in ("auto", "human", "defer", "rule_review", "deny")}
+        if outcomes:
+            self.event(
+                "ledger",
+                f"Suppression candidates: {by['auto']} auto-approved, {by['human']} awaiting a named approver, "
+                f"{by['defer']} deferred to tuning, {by['rule_review']} sent to rule-tier review, {by['deny']} denied",
+                last.iteration,
+            )
+        return outcomes, ledger.health(findings, date.today())
+
+    async def _iteration(self, i: int, evaluations: list[Evaluation], accepted_last: int) -> str | int:
+        """Evaluate, decide, improve. Returns the stop reason, or the number of accepted changes."""
+        ev = await self.evaluate(i)
+        ev.metrics.rules_tuned = sum(1 for p in self.proposals if p.accepted and p.kind == "tune")
+        ev.metrics.rules_added = sum(1 for p in self.proposals if p.accepted and p.kind == "new_rule")
+        ev.metrics.proposals_rejected = sum(1 for p in self.proposals if not p.accepted)
+        evaluations.append(ev)
+        open_targets = len(self.open_tune_targets(ev)) + len(self.open_author_targets())
+        decision = self.policy.loop(
+            {
+                "iteration": i,
+                "max_iterations": self.cfg.max_iterations,
+                "previous_accepted": accepted_last,
+                "open_targets": open_targets,
+                "metrics": ev.metrics.model_dump(),
+            }
+        )
+        log.info("iteration %d metrics %s -> %s", i, ev.metrics.model_dump(), decision)
+        verdict = "continue" if decision["continue"] else "stop"
+        self.event("policy", f"OPA loop policy: {verdict} ({decision['reason']})", i)
+        if not decision["continue"]:
+            return str(decision["reason"])
+        accepted = await self.improve(ev)
+        _dump(
+            self._iter_dir(i) / "proposals.json",
+            [p.model_dump(mode="json") for p in self.proposals if p.iteration == i],
+        )
+        return accepted
+
+
+def _rule_cwes(rule: dict[str, Any]) -> list[str]:
+    cwe = (rule.get("metadata") or {}).get("cwe", [])
+    return [str(c) for c in (cwe if isinstance(cwe, list) else [cwe])]
+
+
+def _tune_evidence(
+    fps: list[Finding], triage: dict[str, TriageRecord], previous: list[Finding], removed: list[str]
+) -> str:
+    lines = ["False positives targeted (with triage rationale):"]
+    for f in fps:
+        t = triage[f.key]
+        lines.append(
+            f"- {f.location} [{'removed' if f.key in removed else 'still matched'}] {t.fp_reason}: {t.rationale}"
+        )
+    keep = [f for f in previous if f.key not in {x.key for x in fps}]
+    lines.append("Findings of this rule that must be kept: " + (", ".join(f.location for f in keep) or "none"))
+    return "\n".join(lines)
+
+
+def _dump(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, indent=2, default=str))

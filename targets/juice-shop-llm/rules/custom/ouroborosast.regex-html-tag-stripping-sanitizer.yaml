@@ -1,0 +1,38 @@
+rules:
+- id: ouroborosast.regex-html-tag-stripping-sanitizer
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: HTML is being "sanitized" by deleting tag-like regex matches with an empty replacement. A single-pass
+    regex strip is easily bypassed with nested or malformed payloads (for example `<<a|ascript>alert(1)</script>`
+    reassembles a tag after the replacement), so user input treated this way can still lead to stored
+    or reflected XSS. Use a maintained sanitizer (e.g. DOMPurify or sanitize-html with a strict allow-list)
+    and contextually HTML-encode output instead of stripping tags with regular expressions.
+  pattern-either:
+  - patterns:
+    - pattern: $S.replace($RE, '')
+    - metavariable-regex:
+        metavariable: $RE
+        regex: ^/<
+  - patterns:
+    - pattern: $S.replaceAll($RE, '')
+    - metavariable-regex:
+        metavariable: $RE
+        regex: ^/<
+  metadata:
+    cwe:
+    - 'CWE-79: Improper Neutralization of Input During Web Page Generation (''Cross-site Scripting'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    technology:
+    - javascript
+    - nodejs
+    references:
+    - https://owasp.org/www-community/attacks/xss/
+    - https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html
+    - https://stackoverflow.com/questions/1732348/regex-match-open-tags-except-xhtml-self-contained-tags

@@ -1,0 +1,37 @@
+rules:
+- id: ouroborosast.unauthenticated-symmetric-decryption
+  languages:
+  - php
+  severity: WARNING
+  message: 'openssl_decrypt() is called with an unauthenticated cipher mode (CBC, CTR, CFB, OFB or ECB)
+    and the enclosing function does no integrity check. Without a MAC or AEAD tag, an attacker can tamper
+    with the ciphertext or IV. For example, flipping IV bits changes the first CBC plaintext block, and
+    differences in how padding errors are handled can act as a padding oracle. Use an AEAD mode such as
+    aes-256-gcm and pass the tag, or use sodium_crypto_secretbox. Alternatively, apply encrypt-then-MAC:
+    compute an HMAC over IV and ciphertext, and verify it with hash_equals() before decrypting.'
+  metadata:
+    cwe:
+    - 'CWE-353: Missing Support for Integrity Check'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    references:
+    - https://cwe.mitre.org/data/definitions/353.html
+    - https://www.php.net/manual/en/function.openssl-decrypt.php
+    - https://owasp.org/www-community/attacks/Padding_Oracle_Attack
+    technology:
+    - php
+    - openssl
+  patterns:
+  - pattern: openssl_decrypt($DATA, $CIPHER, ...)
+  - metavariable-regex:
+      metavariable: $CIPHER
+      regex: (?i)^\s*['"][^'"]*(cbc|ctr|cfb|ofb|ecb)[^'"]*['"]\s*$
+  - pattern-not-inside: "function $F(...) {\n  ...\n  hash_equals(...);\n  ...\n}\n"
+  - pattern-not-inside: "function $F(...) {\n  ...\n  if (<... hash_equals(...) ...>) { ... }\n  ...\n\
+      }\n"
+  - pattern-not-inside: "function $F(...) {\n  ...\n  $V = hash_equals(...);\n  ...\n}\n"
+  - pattern-not-inside: "function $F(...) {\n  ...\n  return hash_equals(...);\n}\n"

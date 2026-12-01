@@ -1,0 +1,57 @@
+rules:
+- id: ouroborosast.open-redirect-allowlist-substring-match
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: URL allowlist is validated with a substring check (`includes`/`indexOf`) against `$ALLOWED`.
+    An attacker can bypass it by embedding an allowlisted string anywhere in a malicious URL (e.g. `https://evil.com/?https://github.com/org/repo`),
+    which leads to an open redirect. Parse the URL with `new URL()` and compare the exact normalized URL
+    or the origin/host against the allowlist (for example `allowlist.has(url)`), or require an exact match.
+  metadata:
+    cwe:
+    - 'CWE-601: URL Redirection to Untrusted Site (''Open Redirect'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    technology:
+    - javascript
+    - typescript
+    - express
+    references:
+    - https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html
+    - https://cwe.mitre.org/data/definitions/601.html
+  patterns:
+  - pattern-either:
+    - patterns:
+      - pattern-either:
+        - pattern: $URL.includes($ALLOWED)
+        - pattern: $URL.indexOf($ALLOWED) !== -1
+        - pattern: $URL.indexOf($ALLOWED) >= 0
+        - pattern: $URL.indexOf($ALLOWED) > -1
+      - pattern-either:
+        - pattern-inside: "for (const $ALLOWED of $LIST) {\n  ...\n}\n"
+        - pattern-inside: "for (let $ALLOWED of $LIST) {\n  ...\n}\n"
+        - pattern-inside: '$LIST.forEach(($ALLOWED) => { ... })
+
+            '
+      - metavariable-regex:
+          metavariable: $LIST
+          regex: (?i).*(allow|white|trust|redirect|safe|permit|valid).*
+    - patterns:
+      - pattern-either:
+        - pattern: $URL.includes($ALLOWED)
+        - pattern: $URL.indexOf($ALLOWED) !== -1
+        - pattern: $URL.indexOf($ALLOWED) >= 0
+        - pattern: $URL.indexOf($ALLOWED) > -1
+      - pattern-either:
+        - pattern-inside: $LIST.some(($ALLOWED) => ...)
+        - pattern-inside: $LIST.some(function ($ALLOWED) { ... })
+        - pattern-inside: $LIST.find(($ALLOWED) => ...)
+        - pattern-inside: $LIST.filter(($ALLOWED) => ...)
+      - metavariable-regex:
+          metavariable: $LIST
+          regex: (?i).*(allow|white|trust|redirect|safe|permit|valid).*

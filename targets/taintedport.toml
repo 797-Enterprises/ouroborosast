@@ -1,0 +1,28 @@
+# Target profile: TaintedPort (PHP API + Next.js frontend), scanned with OpenGrep and Snyk Code.
+#   uv run ouroborosast --config targets/taintedport.toml run --backend claude-code
+# Snyk Code uses the Snyk CLI's current login and default org (set snyk_org to override).
+
+target = "../TaintedPort"
+rules_dir = "targets/taintedport/rules"
+work_dir = ".ouroborosast/taintedport"
+scanners = ["opengrep", "snyk-code", "snyk-sca"]
+# Manifests live in subfolders (frontend/, backend/): scan every project, not just the root.
+snyk_sca_args = ["--all-projects"]
+
+model = "claude-sonnet-5-5"
+judge_model = "claude-opus-5-5"
+effort = "high"
+judge_effort = "high"
+max_iterations = 3
+max_cost_usd = 25.0
+concurrency = 4
+
+# Tests, crawler fixtures, the withheld vuln catalog stub, build output and uploads are not app code.
+exclude = ["ouroborosast-results", ".git", "node_modules", ".next", "frontend/public", "tests", "crawler-coverage", "vulns-stub",
+           "backend/uploads", "backend/exports", "aws", "*.min.js", "package-lock.json"]
+llm_scan_extensions = [".php", ".js", ".jsx", ".ts", ".tsx", ".conf"]
+
+[baseline]
+repo = "https://github.com/opengrep/opengrep-rules.git"
+ref = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+paths = ["php", "javascript", "typescript"]

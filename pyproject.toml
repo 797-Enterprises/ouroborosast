@@ -1,0 +1,81 @@
+[project]
+name = "ouroborosast"
+version = "0.1.0"
+description = "A self-tuning SAST loop: LLM triage, rule tuning, FN-rule authoring and sanitizer discovery for OpenGrep and Snyk, gated by an independent judge and OPA policy."
+authors = [{ name = "797 Enterprises" }]
+readme = "README.md"
+keywords = ["sast", "opengrep", "semgrep", "snyk", "llm", "claude", "opa", "rego", "sarif", "appsec", "devsecops"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+requires-python = ">=3.13"
+dependencies = [
+    "anthropic>=2.15.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+    "pyyaml>=6.0.4",
+    "rich>=15.0.0",
+    "typer>=0.29.3",
+]
+
+[project.urls]
+Repository = "https://github.com/797-Enterprises/ouroborosast"
+Issues = "https://github.com/797-Enterprises/ouroborosast/issues"
+
+[project.scripts]
+ouroborosast = "ouroborosast.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.11.29,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "ASYNC", "C4", "PTH"]
+ignore = ["PTH123"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/ouroborosast/html_report.py" = ["E501"]  # inline HTML templates
+"src/ouroborosast/compare.py" = ["E501"]  # inline HTML templates
+"tests/**" = ["S101", "S603", "S607", "PT018", "ASYNC240"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+mypy_path = "src"
+packages = ["ouroborosast"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = ["integration: requires opengrep and opa binaries"]
+
+[tool.coverage.run]
+source = ["ouroborosast"]
+branch = true

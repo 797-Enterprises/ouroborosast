@@ -1,0 +1,24 @@
+rules:
+  - id: ouroborosast.express-command-injection
+    mode: taint
+    languages: [javascript]
+    severity: ERROR
+    message: Request data flows into a shell command. Use execFile with an argument array instead.
+    metadata:
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      category: security
+      subcategory: [vuln]
+      confidence: HIGH
+      likelihood: HIGH
+      impact: HIGH
+      technology: [express]
+      references: ["https://owasp.org/www-community/attacks/Command_Injection"]
+    pattern-sources:
+      - pattern: $REQ.query
+      - pattern: $REQ.body
+      - pattern: $REQ.params
+    pattern-sinks:
+      - patterns:
+          - pattern: exec($CMD, ...)
+          - focus-metavariable: $CMD

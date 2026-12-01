@@ -1,0 +1,226 @@
+# Suppression ledger, managed by ouroborosast. Review changes like any rule change.
+# Only `status: active` entries suppress. Approve proposed ones with
+#   ouroborosast suppressions approve <id> --by <name>
+suppressions:
+- id: sup-c844fefc82
+  rule_id: javascript.browser.security.eval-detected
+  fingerprint: fp1:f772c0e00366b5d80a9ae810
+  path: routes/captcha.js
+  line: 21
+  snippet: var answer = eval(expression).toString() // eslint-disable-line no-eval
+  status: active
+  justification: The eval() argument is built only from three Math.random()-generated integers (1-10)
+    and operators picked from a fixed array ['*','+','-']. No request data reaches the expression, so
+    an attacker cannot inject code. The use is poor practice but not exploitable.
+  fp_reason: not_user_controlled
+  confidence: 0.97
+  approved_by: policy:auto
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-b60d39ae52
+  rule_id: javascript.browser.security.insecure-document-method
+  fingerprint: fp1:e9453d8369a14d5339605899
+  path: frontend/src/hacking-instructor/index.ts
+  line: 103
+  snippet: textBox.innerHTML = snarkdown(hint.text)
+  status: proposed
+  justification: The rule matched `textBox.innerHTML = snarkdown(hint.text)`. The `hint.text` values come
+    from hardcoded challenge instruction modules bundled with the app (e.g. loginAdmin, domXss). They
+    are static developer-authored strings, not attacker input. No user-controlled data reaches the sink
+    in the code shown. Also, the finding was reported under the document-method rule, but the code uses
+    innerHTML only.
+  fp_reason: not_user_controlled
+  confidence: 0.85
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-f76aa4e894
+  rule_id: javascript.browser.security.insecure-innerhtml
+  fingerprint: fp1:9f28fea3724940bd738846b8
+  path: frontend/src/hacking-instructor/index.ts
+  line: 103
+  snippet: textBox.innerHTML = snarkdown(hint.text)
+  status: proposed
+  justification: '`textBox.innerHTML` is assigned markdown rendered from `hint.text`. That text comes
+    from static, bundled ChallengeInstruction definitions, not from request, URL or storage input. An
+    attacker cannot influence these strings, so there is no XSS path. The rendering is deliberate and
+    uses constant content.'
+  fp_reason: not_user_controlled
+  confidence: 0.85
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-d9492365a5
+  rule_id: javascript.express.security.audit.express-jwt-not-revoked
+  fingerprint: fp1:43053014c8692ef54453a5fd
+  path: lib/insecurity.js
+  line: 33
+  snippet: 'exports.denyAll = () => expressJwt({ secret: '''' + Math.random() })'
+  status: active
+  justification: denyAll() uses a fresh random secret on each call, so no token can validate against it.
+    Every request is rejected, so revocation adds nothing.
+  fp_reason: safe_api_usage
+  confidence: 0.9
+  approved_by: policy:auto
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-e274fe64c1
+  rule_id: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal
+  fingerprint: fp1:8a29a7b3b6e1d6717cd7377c
+  path: data/datacreator.js
+  line: 25
+  snippet: const filePath = path.resolve('./data/static/' + file + '.yml')
+  status: proposed
+  justification: '`loadStaticData` is a module-private helper in the seed-data creator and is not exported.
+    The visible call, `loadStaticData(''challenges'')`, passes a hard-coded literal. The module''s exported
+    function takes no arguments, so no request data reaches `file`. The rule treats any function parameter
+    as a source, which is too broad here.'
+  fp_reason: not_user_controlled
+  confidence: 0.93
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-d6e4f3eb1e
+  rule_id: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal
+  fingerprint: fp1:6c5635bfe00f99ba1d247e1f
+  path: lib/startup/restoreOverwrittenFilesWithOriginals.js
+  line: 26
+  snippet: files.map((filename) => copyFile(filename, path.resolve(__dirname, '../../i18n/', filename.substring(filename.lastIndexOf('/')
+    + 1))))
+  status: proposed
+  justification: '`path.resolve` is given a constant base directory and a substring of a filename returned
+    by globbing a fixed, app-shipped directory. The `filename` parameter is an arrow-function callback
+    argument, not user input. The enclosing function takes no external input and runs only at startup.'
+  fp_reason: not_user_controlled
+  confidence: 0.93
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-3984bc5f2b
+  rule_id: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal
+  fingerprint: fp1:78664e2e83d31132c4f504e3
+  path: lib/startup/validatePreconditions.js
+  line: 100
+  snippet: return access(path.resolve(__dirname, relPath)).then(() => {
+  status: proposed
+  justification: path.resolve(__dirname, relPath) receives only the hard-coded literal paths passed by
+    validatePreconditions at startup. No user-controlled data reaches it. The result is only used for
+    an fs.access existence check, whose outcome is logged.
+  fp_reason: not_user_controlled
+  confidence: 0.96
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-ecc250fb74
+  rule_id: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal
+  fingerprint: fp1:2d8cdca9542c3dc80b4786af
+  path: models/index.js
+  line: 30
+  snippet: const model = sequelize.import(path.join(__dirname, file))
+  status: proposed
+  justification: The value passed to path.join is `file`, which comes from fs.readdirSync(__dirname).
+    That is the list of filenames in the application's own models directory, not request or user input.
+    It is joined with __dirname at startup to load model definitions. An attacker would need write access
+    to the server's models directory, which is already code execution.
+  fp_reason: not_user_controlled
+  confidence: 0.96
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-2023fa26af
+  rule_id: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal
+  fingerprint: fp1:ca0a102095339419a46a3cbe
+  path: routes/order.js
+  line: 29
+  snippet: const fileWriter = doc.pipe(fs.createWriteStream(path.join(__dirname, '../ftp/', pdfFile)))
+  status: proposed
+  justification: '`path.join(__dirname, ''../ftp/'', pdfFile)` receives `pdfFile`. That value is built
+    from a hex hash prefix and a random hex string, not from raw user input. The request-derived email
+    passes through `insecurity.hash`, which produces only hex characters. This means traversal sequences
+    cannot reach the path.'
+  fp_reason: sanitized_or_encoded
+  confidence: 0.93
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-bb7a19dde4
+  rule_id: javascript.lang.security.audit.unknown-value-with-script-tag
+  fingerprint: fp1:40402042e80fb4b333865b61
+  path: routes/videoHandler.js
+  line: 52
+  snippet: utils.solveIf(challenges.videoXssChallenge, () => { return utils.contains(subs, '</script><script>alert(`xss`)</script>')
+    })
+  status: proposed
+  justification: Line 52 only calls utils.contains(subs, '</script><script>alert(`xss`)</script>') inside
+    a challenge-solving callback. It checks whether the subtitle text contains a payload string and doesn't
+    write anything to HTML. The rule matched on the '<script' literal. The real output sink is on line
+    64.
+  fp_reason: pattern_too_broad
+  confidence: 0.92
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-d1460156c2
+  rule_id: javascript.lang.security.audit.unsafe-dynamic-method
+  fingerprint: fp1:bea3aa823092b52868d3a7aa
+  path: routes/chatbot.js
+  line: 75
+  snippet: res.status(200).json(await botUtils[response.handler](req.body.query, user))
+  status: proposed
+  justification: The dynamic key `response.handler` comes from the bot's NLP response, which is defined
+    by the server-side training data. The user's query only selects an intent and doesn't set the handler
+    name. The call is also guarded by `response.handler && botUtils[response.handler]`, and `response.action
+    === 'function'` is required first. I couldn't see the training data or `botUtils`, so there is some
+    residual doubt. Still, the attacker doesn't control the key.
+  fp_reason: not_user_controlled
+  confidence: 0.8
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-766354a025
+  rule_id: javascript.lang.security.html-in-template-string
+  fingerprint: fp1:88c59c71fb8798157ec20a81
+  path: lib/startup/customizeApplication.js
+  line: 83
+  snippet: const title = `<title>${config.get('application.name')}</title>`
+  status: proposed
+  justification: The interpolated value is `config.get('application.name')`, which comes from the server's
+    static config files (`config` module, YAML/env). It is set by the deployer at startup. It is not request-derived.
+    The code writes it once into the static index.html with `replace`, so a remote attacker cannot influence
+    it. Only someone who can already edit the server config could inject markup, and that person is already
+    trusted.
+  fp_reason: not_user_controlled
+  confidence: 0.88
+  approved_by: null
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5
+- id: sup-e5df025b80
+  rule_id: javascript.lang.security.html-in-template-string
+  fingerprint: fp1:7b60f13683b8a7e78a1ddc92
+  path: routes/verify.js
+  line: 157
+  snippet: if (utils.contains(osaft.description, `<a href="${config.get('challenges.overwriteUrlForProductTamperingChallenge')}"
+    target="_blank">More...</a>`)) {
+  status: active
+  justification: The template literal is only used to build a string for a substring check (utils.contains)
+    against the product description, to see whether the product was tampered with. It is never rendered
+    or sent to a browser. The interpolated value comes from server-side config (config.get), not from
+    attacker input, so there is no XSS sink.
+  fp_reason: not_user_controlled
+  confidence: 0.96
+  approved_by: policy:auto
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-12-01T00:40:45+00:00, triage claude-sonnet-5-5

@@ -1,0 +1,78 @@
+rules:
+- id: ouroborosast.php-jwt-signature-verification-bypass
+  languages:
+  - php
+  severity: ERROR
+  message: Hand-written JWT verification accepts a token without enforcing its signature. Either the attacker-controlled
+    header 'alg' value of 'none' causes the decoded payload to be returned with no signature check, or
+    a signature mismatch is only logged (e.g. error_log()) and execution continues to accept the token.
+    An attacker can forge arbitrary claims such as user id or role. Reject 'none', pin the expected algorithm
+    server-side (never trust the token header), and return null / throw when the signature does not match,
+    using hash_equals() for the comparison. Prefer a maintained library such as firebase/php-jwt with
+    an explicit Key and algorithm.
+  metadata:
+    cwe:
+    - 'CWE-347: Improper Verification of Cryptographic Signature'
+    category: security
+    subcategory:
+    - vuln
+    confidence: HIGH
+    likelihood: HIGH
+    impact: HIGH
+    technology:
+    - php
+    - jwt
+    references:
+    - https://cwe.mitre.org/data/definitions/347.html
+    - https://datatracker.ietf.org/doc/html/rfc8725#section-3.1
+    - https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/10-Testing_JSON_Web_Tokens
+  pattern-either:
+  - patterns:
+    - pattern-either:
+      - pattern: 'if ($ALG === $NONE) { ... return $DATA; ... }
+
+          '
+      - pattern: 'if ($ALG == $NONE) { ... return $DATA; ... }
+
+          '
+      - pattern: 'if ($NONE === $ALG) { ... return $DATA; ... }
+
+          '
+      - pattern: 'if (strtolower($ALG) === $NONE) { ... return $DATA; ... }
+
+          '
+      - pattern: 'if (strtolower($ALG) == $NONE) { ... return $DATA; ... }
+
+          '
+    - metavariable-regex:
+        metavariable: $ALG
+        regex: (?i).*alg.*
+    - metavariable-regex:
+        metavariable: $NONE
+        regex: (?i)^["']none["']$
+    - metavariable-regex:
+        metavariable: $DATA
+        regex: ^\$\w+$
+  - patterns:
+    - pattern-either:
+      - pattern: 'if ($SIG !== $OTHER) { error_log(...); }
+
+          '
+      - pattern: 'if ($OTHER !== $SIG) { error_log(...); }
+
+          '
+      - pattern: 'if ($SIG != $OTHER) { error_log(...); }
+
+          '
+      - pattern: 'if ($OTHER != $SIG) { error_log(...); }
+
+          '
+      - pattern: 'if (!hash_equals($SIG, $OTHER)) { error_log(...); }
+
+          '
+      - pattern: 'if (!hash_equals($OTHER, $SIG)) { error_log(...); }
+
+          '
+    - metavariable-regex:
+        metavariable: $SIG
+        regex: (?i).*(sig|hmac|digest).*

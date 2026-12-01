@@ -1,0 +1,37 @@
+rules:
+- id: ouroborosast.express-cookie-auth-state-change-without-csrf-token
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'This Express handler authenticates the caller from a cookie (`req.cookies.*`) and also consumes
+    `req.body` to change state, but the handler never validates a CSRF token. Browsers attach cookies
+    to cross-site requests, so an attacker page can auto-submit a form and act as the logged-in victim
+    (CSRF). Protect state-changing routes with CSRF middleware (e.g. `csurf`/`csrf-csrf` or a synchronizer/double-submit
+    token), verify the token in the handler, and set the session cookie with `sameSite: ''strict''` or
+    `''lax''`, `httpOnly: true` and `secure: true`. Checking Origin/Referer only to record a value, not
+    to reject the request, does not mitigate CSRF.'
+  metadata:
+    cwe:
+    - 'CWE-352: Cross-Site Request Forgery (CSRF)'
+    category: security
+    subcategory:
+    - vuln
+    confidence: LOW
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://owasp.org/www-community/attacks/csrf
+    - https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
+    technology:
+    - express
+    - javascript
+  patterns:
+  - pattern: $REQ.cookies.$TOKEN
+  - pattern-either:
+    - pattern-inside: "($REQ, $RES, ...) => {\n  ...\n  <... $REQ.body ...>;\n  ...\n}\n"
+    - pattern-inside: "function ($REQ, $RES, ...) {\n  ...\n  <... $REQ.body ...>;\n  ...\n}\n"
+  - pattern-not-inside: "($REQ, $RES, ...) => {\n  ...\n  <... $REQ.csrfToken ...>;\n  ...\n}\n"
+  - pattern-not-inside: "function ($REQ, $RES, ...) {\n  ...\n  <... $REQ.csrfToken ...>;\n  ...\n}\n"
+  - pattern-not-inside: "($REQ, $RES, ...) => {\n  ...\n  <... $REQ.body._csrf ...>;\n  ...\n}\n"
+  - pattern-not-inside: "function ($REQ, $RES, ...) {\n  ...\n  <... $REQ.body._csrf ...>;\n  ...\n}\n"

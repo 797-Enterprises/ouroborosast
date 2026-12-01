@@ -1,0 +1,33 @@
+# Target profile: OWASP Juice Shop (Node/Express backend, Angular frontend), OpenGrep + Snyk Code.
+#   uv run ouroborosast --config targets/juice-shop.toml run --backend claude-code
+# Out of scope: tests, build output, static assets, the challenge solutions/answer key, and old
+# scanner reports in the repo root (they would leak ground truth into the LLM review).
+
+target = "../juice-shop"
+rules_dir = "targets/juice-shop/rules"
+work_dir = ".ouroborosast/juice-shop"
+scanners = ["opengrep", "snyk-code", "snyk-sca"]
+
+# Independent review = Snyk RIFT. Uses the results already produced in the repo; remove
+# rift_results to have the harness run `snyk rift test --experimental` itself.
+independent_scanner = "rift"
+rift_results = "../juice-shop/rift.sarif"
+
+model = "claude-sonnet-5-5"
+judge_model = "claude-opus-5-5"
+effort = "high"
+judge_effort = "high"
+max_iterations = 3
+max_cost_usd = 25.0
+concurrency = 4
+
+exclude = ["ouroborosast-results", ".git", "node_modules", "build", "dist", "test", "*.spec.ts", "frontend/src/assets",
+           "frontend/src/environments", "i18n", "screenshots", "vagrant", "monitoring", "k8s-src", "ftp",
+           "uploads", "encryptionkeys", "results.code.html", "results_iac.html", "*.min.js", "Gruntfile.js",
+           "protractor.conf.js", "protractor.subfolder.conf.js"]
+llm_scan_extensions = [".js", ".ts"]
+
+[baseline]
+repo = "https://github.com/opengrep/opengrep-rules.git"
+ref = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+paths = ["javascript", "typescript"]

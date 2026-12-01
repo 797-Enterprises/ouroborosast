@@ -1,0 +1,87 @@
+rules:
+- id: ouroborosast.user-input-evaluated-in-js-sandbox
+  mode: taint
+  languages:
+  - javascript
+  - typescript
+  severity: ERROR
+  message: HTTP request data flows into code that is evaluated in a Node `vm` context or by a userland
+    JavaScript interpreter such as `notevil`. The `vm` module is not a security boundary and userland
+    sandboxes have known escapes. Attacker-controlled input can therefore run arbitrary code (CWE-94)
+    or block the event loop with expensive expressions (DoS). Do not evaluate request data as code. Parse
+    it as data instead (for example JSON.parse with schema validation), or validate it against a strict
+    allow-list before use.
+  metadata:
+    cwe:
+    - 'CWE-94: Improper Control of Generation of Code (''Code Injection'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: HIGH
+    impact: HIGH
+    references:
+    - https://nodejs.org/api/vm.html#vm-run-javascript
+    - https://owasp.org/www-community/attacks/Code_Injection
+    - https://cwe.mitre.org/data/definitions/94.html
+    technology:
+    - express
+    - nodejs
+    - vm
+    - notevil
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern: $REQ.body
+      - pattern: $REQ.query
+      - pattern: $REQ.params
+      - pattern: $REQ.headers
+      - pattern: $REQ.cookies
+    - metavariable-regex:
+        metavariable: $REQ
+        regex: ^(req|request)$
+  - patterns:
+    - pattern-inside: '({ body }, ...) => { ... }
+
+        '
+    - pattern: body
+  - patterns:
+    - pattern-inside: '({ query }, ...) => { ... }
+
+        '
+    - pattern: query
+  - patterns:
+    - pattern-inside: '({ params }, ...) => { ... }
+
+        '
+    - pattern: params
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: vm.runInContext($CODE, ...)
+      - pattern: vm.runInNewContext($CODE, ...)
+      - pattern: vm.runInThisContext($CODE, ...)
+      - pattern: new vm.Script($CODE, ...)
+    - focus-metavariable: $CODE
+  - patterns:
+    - pattern-either:
+      - pattern: vm.runInContext($CODE, $CTX, ...)
+      - pattern: vm.runInNewContext($CODE, $CTX, ...)
+    - focus-metavariable: $CTX
+  - patterns:
+    - pattern-inside: '$F = require(''notevil'')
+
+        ...
+
+        '
+    - pattern: $F($X, ...)
+    - focus-metavariable: $X
+  - patterns:
+    - pattern: require('notevil')($X, ...)
+    - focus-metavariable: $X
+  pattern-sanitizers:
+  - pattern: parseInt(...)
+  - pattern: parseFloat(...)
+  - pattern: Number(...)
+  - pattern: Number.parseInt(...)
+  - pattern: Boolean(...)

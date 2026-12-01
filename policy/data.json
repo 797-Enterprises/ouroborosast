@@ -1,0 +1,64 @@
+{
+  "ouroborosast": {
+    "defaults": {
+      "fp_rate_max": 0.15,
+      "fn_rate_max": 0.15,
+      "fp_min_confidence": 0.8,
+      "tp_min_confidence": 0.5,
+      "candidate_min_confidence": 0.6,
+      "new_rule_max_extra_fp": 0,
+      "new_rule_min_severity_rank": 1,
+      "allowed_new_rule_languages": [
+        "java",
+        "javascript",
+        "typescript",
+        "js",
+        "ts",
+        "generic",
+        "html",
+        "json",
+        "yaml",
+        "php",
+        "python",
+        "go",
+        "ruby",
+        "csharp",
+        "kotlin",
+        "scala",
+        "c",
+        "cpp"
+      ],
+      "suppression_ttl_days": 90,
+      "suppression_auto_min_confidence": 0.9,
+      "max_suppressions_per_rule": 5,
+      "high_risk_cwes": [
+        22,
+        77,
+        78,
+        79,
+        89,
+        94,
+        502,
+        611,
+        862,
+        863,
+        918,
+        943,
+        1321
+      ],
+      "fp_min_evidence": "moderate",
+      "suppression_auto_min_evidence": "strong",
+      "gate_max": {
+        "ERROR": 0,
+        "WARNING": -1,
+        "INFO": -1
+      },
+      "gate_max_sca": {
+        "critical": 0,
+        "high": -1,
+        "medium": -1,
+        "low": -1
+      }
+    }
+  }
+}

@@ -1,0 +1,106 @@
+# Suppression ledger, managed by ouroborosast. Review changes like any rule change.
+# Only `status: active` entries suppress. Approve proposed ones with
+#   ouroborosast suppressions approve <id> --by <name>
+suppressions:
+- id: sup-055a9414de
+  rule_id: javascript.lang.security.audit.detect-redos
+  fingerprint: fp1:eab075cd9c70f2c6c638525c
+  path: frontend/app/a/vulns/page.js
+  line: 138
+  snippet: const match = line.match(/^([A-Za-z]?\d+\w?)\s+(.+?)\s{2,}(.+?)\s{2,}(CWE-\d+(?:\/\d+)*)\s+(.*)/);
+  status: active
+  justification: The regex has no nested quantifiers, so it can't backtrack exponentially. The worst case
+    is polynomial, from the two lazy `(.+?)` groups separated by `\s{2,}` on a line that has no CWE token.
+    The input is lines from a vulnerability summary document that the app itself renders, and the code
+    shown gives no sign that an attacker controls it. Lines are also short table rows, so the cost stays
+    negligible. Even if the document did come from outside, the impact would only be client-side slowness
+    in the user's own browser.
+  fp_reason: not_user_controlled
+  confidence: 0.8
+  approved_by: Steven Schmidt
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-11-30T23:37:42+00:00, triage claude-sonnet-5-5
+- id: sup-3f68f52869
+  rule_id: php.lang.security.injection.tainted-sql-string
+  fingerprint: fp1:ab4422140b1100184964111f
+  path: backend/api/controllers/AdminController.php
+  line: 192
+  snippet: '"SELECT $groupColumn AS bucket, COUNT(*) AS units, COALESCE(SUM(oi.subtotal), 0) AS revenue
+    FROM order_items oi JOIN wines w ON oi.wine_id = w.id GROUP BY $groupColumn ORDER BY revenue DESC"'
+  status: active
+  justification: $_GET['group_by'] is used only as a key into the fixed allowlist $groupColumns. $groupColumn
+    is always one of three hardcoded literals ('w.region', 'w.type', 'w.vintage') or the default 'w.region'.
+    The attacker's value never reaches the SQL string. The interpolated value is a server-defined constant,
+    so SQL injection isn't possible.
+  fp_reason: sanitized_or_encoded
+  confidence: 0.97
+  approved_by: Steven Schmidt
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-11-30T23:37:42+00:00, triage claude-sonnet-5-5
+- id: sup-300b752e6a
+  rule_id: php.lang.security.unlink-use
+  fingerprint: fp1:6b3b5f4b35ff846c201f3965
+  path: backend/setup_db.php
+  line: 7
+  snippet: unlink($dbPath);
+  status: active
+  justification: The unlink() argument $dbPath is built from __DIR__ and a hardcoded filename ('/database.db').
+    No user input reaches it. This is a CLI-style setup script that deletes its own database file before
+    recreating it, so there is no path traversal.
+  fp_reason: not_user_controlled
+  confidence: 0.97
+  approved_by: Steven Schmidt
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-11-30T23:37:42+00:00, triage claude-sonnet-5-5
+- id: sup-0785da00ce
+  rule_id: php.lang.security.unlink-use
+  fingerprint: fp1:bfbdc4d46836e6d70af714ea
+  path: docker/heal.php
+  line: 78
+  snippet: '@unlink($tmp);'
+  status: active
+  justification: The unlink() argument $tmp is built from $target, which comes from the fixed live directory
+    and a relative path read from the read-only pristine image directory. The only other parts are getmypid()
+    and mt_rand(). No request data reaches it. It only removes the temp file this code just created after
+    a failed rename.
+  fp_reason: not_user_controlled
+  confidence: 0.96
+  approved_by: Steven Schmidt
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-11-30T23:37:42+00:00, triage claude-sonnet-5-5
+- id: sup-4d009082d4
+  rule_id: php.lang.security.weak-crypto
+  fingerprint: fp1:d92614ff41eab8ecc7111d80
+  path: backend/api/controllers/CartSnapshotController.php
+  line: 54
+  snippet: $cachePath = $cacheDir . '/' . md5($token) . '.snapshot';
+  status: active
+  justification: md5() only builds a cache filename from the token (`md5($token) . '.snapshot'`). It isn't
+    used for passwords, signatures or any other security purpose, so a collision-resistant hash isn't
+    needed. The hex output also keeps the path safe.
+  fp_reason: safe_api_usage
+  confidence: 0.93
+  approved_by: Steven Schmidt
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-11-30T23:37:42+00:00, triage claude-sonnet-5-5
+- id: sup-1a65343841
+  rule_id: php.lang.security.weak-crypto
+  fingerprint: fp1:331ab7ba602d84c01536c75c
+  path: backend/api/controllers/WineController.php
+  line: 18
+  snippet: $etag = '"' . sha1($payload) . '"';
+  status: active
+  justification: sha1 is used only to compute an HTTP ETag, a cache validator, over the public wine list
+    JSON. It isn't used for passwords, signatures or any security decision. Collision resistance isn't
+    a security boundary here, and the data is already served to clients.
+  fp_reason: safe_api_usage
+  confidence: 0.95
+  approved_by: Steven Schmidt
+  created_at: '2026-11-30'
+  expires_at: '2027-02-28'
+  evidence: run 2026-11-30T23:37:42+00:00, triage claude-sonnet-5-5

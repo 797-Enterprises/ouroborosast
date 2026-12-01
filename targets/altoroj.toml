@@ -1,0 +1,30 @@
+# Target profile: AltoroJ (Java servlets/JSP). Run with:
+#   uv run ouroborosast --config targets/altoroj.toml run --backend claude-code
+# A profile replaces ouroborosast.toml, so it is complete on its own. Rules and run state are
+# kept per target so each target's tuning is reviewable on its own.
+
+target = "../AltoroJ"
+rules_dir = "targets/altoroj/rules"
+work_dir = ".ouroborosast/altoroj"
+scanners = ["opengrep", "snyk-sca"]
+# pom.xml is a placeholder (project TODO:TODO, no dependencies); the real build is Gradle.
+snyk_sca_args = ["--file=build.gradle"]
+# The Gradle 6.5 wrapper cannot run on JDK 21 (class file major version 65); use JDK 11.
+snyk_sca_env = { JAVA_HOME = "/Library/Java/JavaVirtualMachines/temurin-11.jdk/Contents/Home" }
+
+model = "claude-sonnet-5-5"
+judge_model = "claude-opus-5-5"
+effort = "high"
+judge_effort = "high"
+max_iterations = 3
+max_cost_usd = 25.0
+concurrency = 4
+
+# Third-party bundles (Swagger UI, jQuery, swfobject) and build output are not first-party code.
+exclude = ["ouroborosast-results", ".git", "build", "bin", "gradle", ".gradle", "WebContent/swagger", "WebContent/util", "*.min.js", "*.war"]
+llm_scan_extensions = [".java", ".jsp", ".js", ".html", ".xml", ".properties"]
+
+[baseline]
+repo = "https://github.com/opengrep/opengrep-rules.git"
+ref = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+paths = ["java"]

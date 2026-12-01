@@ -1,0 +1,36 @@
+rules:
+- id: ouroborosast.angular-bypass-security-trust-dynamic-value
+  languages:
+  - typescript
+  - javascript
+  severity: ERROR
+  message: Angular's DomSanitizer `$METHOD` is called with a non-constant value. This turns off Angular's
+    built-in sanitization for that value. If the data comes from a URL parameter, an API response, or
+    user-submitted content such as feedback or product descriptions, it leads to DOM-based, reflected,
+    or stored XSS. Do not bypass the sanitizer for dynamic data. Bind the value normally (for example
+    with `[innerHTML]` or interpolation) so Angular sanitizes it, or sanitize it with a vetted library
+    such as DOMPurify and only then mark it trusted. Use bypassSecurityTrust* only for developer-controlled
+    constants.
+  metadata:
+    cwe:
+    - 'CWE-79: Improper Neutralization of Input During Web Page Generation (''Cross-site Scripting'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    technology:
+    - angular
+    - typescript
+    references:
+    - https://angular.io/guide/security#bypass-security-apis
+    - https://angular.io/api/platform-browser/DomSanitizer
+    - https://owasp.org/www-community/attacks/xss/
+  patterns:
+  - pattern: $SANITIZER.$METHOD($ARG)
+  - metavariable-regex:
+      metavariable: $METHOD
+      regex: ^bypassSecurityTrust(Html|Script|Style|Url|ResourceUrl)$
+  - pattern-not: $SANITIZER.$METHOD("...")
+  - pattern-not: $SANITIZER.$METHOD(`...`)

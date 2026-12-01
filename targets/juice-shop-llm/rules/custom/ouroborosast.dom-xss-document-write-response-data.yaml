@@ -1,0 +1,59 @@
+rules:
+- id: ouroborosast.dom-xss-document-write-response-data
+  mode: taint
+  languages:
+  - javascript
+  - typescript
+  severity: ERROR
+  message: Data from an HTTP/API response is written with `document.write` or `document.writeln` into
+    another window's document (for example one opened with `window.open('', ...)`). That window is about:blank
+    and inherits the opener's origin. If the data contains attacker-controlled content (stored reviews,
+    usernames, emails), the injected script runs in the application's origin and can read tokens in localStorage
+    and cookies. Do not write untrusted data as HTML. Render it as text (`textContent`, or a `<pre>` with
+    escaped content), or sanitize it with a vetted sanitizer such as DOMPurify before writing.
+  metadata:
+    cwe:
+    - 'CWE-79: Improper Neutralization of Input During Web Page Generation (''Cross-site Scripting'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    technology:
+    - javascript
+    - typescript
+    - angular
+    - browser
+    references:
+    - https://owasp.org/www-community/attacks/DOM_Based_XSS
+    - https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html
+    - https://developer.mozilla.org/en-US/docs/Web/API/Document/write
+  pattern-sources:
+  - patterns:
+    - pattern-either:
+      - pattern-inside: '$OBS.subscribe(($DATA, ...) => { ... }, ...)
+
+          '
+      - pattern-inside: '$OBS.subscribe(function ($DATA, ...) { ... }, ...)
+
+          '
+      - pattern-inside: '$PROMISE.then(($DATA, ...) => { ... }, ...)
+
+          '
+      - pattern-inside: '$PROMISE.then(function ($DATA, ...) { ... }, ...)
+
+          '
+    - pattern: $DATA
+  pattern-sanitizers:
+  - pattern: DOMPurify.sanitize(...)
+  - pattern: $SAN.sanitize(...)
+  - pattern: escapeHtml(...)
+  - pattern: _.escape(...)
+  - pattern: encodeURIComponent(...)
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: $WIN.document.write($X)
+      - pattern: $WIN.document.writeln($X)
+    - focus-metavariable: $X

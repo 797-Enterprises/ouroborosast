@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Lint, type-check, test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+      - name: Install pinned OpenGrep and OPA
+        run: ./scripts/install-tools.sh
+      - run: uv sync --frozen
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run mypy
+      - run: uv run pytest --cov --cov-report=term-missing
+
+  policy:
+    name: Rego policy tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned OpenGrep and OPA
+        run: ./scripts/install-tools.sh
+      - run: opa fmt --list --fail policy/
+      - run: opa check --strict policy/
+      - run: opa test policy/ --verbose --coverage --threshold 80 --format json > /dev/null
+
+  rules:
+    name: Tuned and custom rule tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+      - name: Install pinned OpenGrep and OPA
+        run: ./scripts/install-tools.sh
+      - run: uv sync --frozen --no-dev
+      - name: Fetch pinned baseline (overrides are validated against it)
+        run: uv run --no-dev ouroborosast fetch-rules
+      - run: uv run --no-dev ouroborosast test-rules

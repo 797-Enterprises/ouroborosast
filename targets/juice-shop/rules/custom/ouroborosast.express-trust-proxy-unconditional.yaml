@@ -1,0 +1,32 @@
+rules:
+- id: ouroborosast.express-trust-proxy-unconditional
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: Express 'trust proxy' is enabled unconditionally, so req.ip and req.ips are taken from the
+    client-supplied X-Forwarded-For header. Attackers can spoof their IP address to bypass IP-based rate
+    limiting, lockouts and allow/deny lists (for example to brute-force password-reset or login endpoints).
+    Configure 'trust proxy' with the exact number of proxy hops (e.g. 1), a specific subnet or address
+    list (e.g. 'loopback', or '10.0.0.0/8'), or a custom function. Leave it disabled if the app is not
+    behind a reverse proxy.
+  metadata:
+    cwe:
+    - 'CWE-348: Use of Less Trusted Source'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    technology:
+    - express
+    - nodejs
+    references:
+    - https://expressjs.com/en/guide/behind-proxies.html
+    - https://expressjs.com/en/api.html#trust.proxy.options.table
+    - https://cwe.mitre.org/data/definitions/348.html
+  pattern-either:
+  - pattern: $APP.enable('trust proxy')
+  - pattern: $APP.set('trust proxy', true)
+  - pattern: $APP.set("trust proxy", true)

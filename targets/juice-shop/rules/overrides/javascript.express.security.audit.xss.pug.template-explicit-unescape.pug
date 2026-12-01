@@ -1,0 +1,34 @@
+doctype html
+html(lang="en")
+  body
+    nav
+      ul
+        li
+          // ruleid: template-explicit-unescape
+          a(class="nav-link" target="_blank" href!=url) Documentation
+        li
+          // ruleid: template-explicit-unescape
+          a(class="nav-link" href != url) Documentation
+    section
+      // ruleid: template-explicit-unescape
+      h1(class="mt-5 text-white") !{title_text}
+      // ruleid: template-explicit-unescape
+      p!= userContent
+    script.
+      function parse(lines, i) {
+        // ok: template-explicit-unescape
+        if (splitted.length != 2) {
+          throw 'Error';
+        }
+        // ok: template-explicit-unescape
+        } else if (a != b) {
+          run();
+        }
+        // ok: template-explicit-unescape
+        while (x != null) { x = x.next; }
+        // ok: template-explicit-unescape
+        return a != b;
+      }
+    - var same = a != b
+    // ok: template-explicit-unescape
+    - var other = c != d
