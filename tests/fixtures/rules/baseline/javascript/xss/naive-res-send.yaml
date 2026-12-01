@@ -1,0 +1,10 @@
+rules:
+  - id: naive-res-send
+    languages: [javascript]
+    severity: WARNING
+    message: Concatenated data written to the response may lead to XSS.
+    metadata:
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      category: security
+    pattern: $RES.send("..." + $X + "...")

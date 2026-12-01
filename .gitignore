@@ -12,8 +12,10 @@ dist/
 # Harness
 .tools/
 .ouroborosast/
-rules/baseline/
-**/rules/baseline/
+# Fetched upstream rules (LGPL-2.1 + Commons Clause): never committed. Anchored so the
+# test fixtures under tests/fixtures/rules/baseline/ are still tracked.
+/rules/baseline/
+/targets/*/rules/baseline/
 .env
 
 .DS_Store
