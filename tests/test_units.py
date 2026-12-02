@@ -69,6 +69,8 @@ def test_load_and_annotate_sarif(tmp_path: Path) -> None:
     assert res["properties"]["ouroborosast"]["classification"] == "fp"
     assert res["properties"]["ouroborosast"]["fingerprint"] == f.fingerprint
     assert "suppressions" not in res  # an LLM FP verdict alone annotates; only a ledger entry suppresses
+    # Published ids are the stable qualified id, never the path-derived OpenGrep check_id.
+    assert res["ruleId"] == "javascript.xss.r1"
 
     t.suppressed_by = "sup-123"
     annotate(src, out, [f], {f.key: t}, ["javascript.xss.r1"])

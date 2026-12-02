@@ -132,12 +132,19 @@ def annotate(
     by_loc = {(f.rule_id, f.path, f.start_line, f.snippet): f.key for f in findings}
     fps = {f.key: f.fingerprint for f in findings}
     for run in copy.copy(doc.get("runs", [])):
+        # OpenGrep derives check_id from the config path, which in CI includes the runner's
+        # action directory and the harness commit. Publish the stable qualified id instead,
+        # or code scanning would close and reopen every alert on each harness upgrade.
+        for rule in run.get("tool", {}).get("driver", {}).get("rules", []) or []:
+            if "id" in rule:
+                rule["id"] = resolve_rule_id(str(rule["id"]), known)
         for res in run.get("results", []):
+            res["ruleId"] = resolve_rule_id(res.get("ruleId", ""), known)
             loc = (res.get("locations") or [{}])[0].get("physicalLocation", {})
             region = loc.get("region", {})
             k = by_loc.get(
                 (
-                    resolve_rule_id(res.get("ruleId", ""), known),
+                    res["ruleId"],
                     loc.get("artifactLocation", {}).get("uri", ""),
                     int(region.get("startLine", 1)),
                     (region.get("snippet") or {}).get("text", ""),
