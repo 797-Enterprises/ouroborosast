@@ -161,6 +161,24 @@ def find(name: str, root: Path, files: Sequence[str], prefer: Sequence[str]) -> 
     return None
 
 
+def definitions(
+    root: Path, path: str, line_numbers: set[int], exclude: Sequence[str] = (), limit: int = MAX_CALLEES
+) -> list[Definition]:
+    """First-party definitions of functions called on ``line_numbers`` of ``path``."""
+    lines = read_lines(root, path)
+    if not lines:
+        return []
+    files = _index(root.resolve(), tuple(exclude))
+    prefer = [path, *_imports(root, path)]
+    out: list[Definition] = []
+    for name in _calls(lines, line_numbers):
+        if (d := find(name, root, files, prefer)) is not None:
+            out.append(d)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def callee_context(
     root: Path, path: str, line_numbers: set[int], shown: tuple[int, int], exclude: Sequence[str] = ()
 ) -> str:
@@ -169,19 +187,11 @@ def callee_context(
     ``shown`` is the line range of ``path`` already in the prompt; definitions inside it are
     skipped. Returns "" when nothing resolves.
     """
-    lines = read_lines(root, path)
-    if not lines:
-        return ""
-    files = _index(root.resolve(), tuple(exclude))
-    prefer = [path, *_imports(root, path)]
-    parts: list[str] = []
-    for name in _calls(lines, line_numbers):
-        d = find(name, root, files, prefer)
-        if d is None or (d.path == path and shown[0] <= d.line <= shown[1]):
-            continue
-        parts.append(untrusted(f"{d.path} (definition of {d.name}, line {d.line})", d.body))
-        if len(parts) >= MAX_CALLEES:
-            break
+    parts = [
+        untrusted(f"{d.path} (definition of {d.name}, line {d.line})", d.body)
+        for d in definitions(root, path, line_numbers, exclude, limit=MAX_CALLEES * 2)
+        if not (d.path == path and shown[0] <= d.line <= shown[1])
+    ][:MAX_CALLEES]
     if not parts:
         return ""
     return (

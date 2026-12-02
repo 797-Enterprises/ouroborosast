@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import prompts
-from .callees import callee_context
+from .callees import callee_context, definitions
 from .llm import LLM, LLMRefusal
 from .models import (
     Candidate,
@@ -315,7 +315,7 @@ async def judge(
 
 
 async def sanitizer(
-    llm: LLM, root: Path, findings: Sequence[Finding], why: dict[str, str], ctx: int
+    llm: LLM, root: Path, findings: Sequence[Finding], why: dict[str, str], ctx: int, exclude: Sequence[str] = ()
 ) -> SanitizerOutput:
     parts = ["Taint findings judged safe (triage verdict or Snyk ignore justification):"]
     for i, f in enumerate(findings):
@@ -330,7 +330,13 @@ async def sanitizer(
             path = step.rsplit(":", 1)[0]
             if path not in files:
                 files.append(path)
-    for path in files[:8]:
+    # Files defining the first-party helpers called at the findings: the candidate sanitizer
+    # usually lives in a module that is not itself on the data-flow path.
+    for f in findings:
+        for d in definitions(root, f.path, _flagged_lines(f.path, [f]), exclude):
+            if d.path not in files:
+                files.append(d.path)
+    for path in files[:10]:
         parts.append(untrusted(path, excerpt(root, path, 1, 1, 400)))
     return await llm.structured(
         role="worker", task="sanitizer", system=prompts.SANITIZER, user="\n\n".join(parts), schema=SanitizerOutput

@@ -489,7 +489,9 @@ class Harness:
     ) -> int:
         i = ev.iteration
         try:
-            out = await agents.sanitizer(self.llm, self.target, fps, why, self.cfg.context_lines)
+            out = await agents.sanitizer(
+                self.llm, self.target, fps, why, self.cfg.context_lines, exclude=self.cfg.exclude
+            )
         except LLMRefusal as e:
             self.event("decision", f"rejected sanitizer for {rid}: proposer declined ({e})", i, "reject")
             return 0
