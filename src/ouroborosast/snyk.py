@@ -223,6 +223,8 @@ def check(
     if not used:
         errors.append(f"{name} does not appear on the data flow of every finding it claims to clear")
     keys = {rule_key(f.rule_id) for f in covered}
+    # Rule Extensions take the bare key ("XSS"); models often echo the SARIF id ("javascript/XSS").
+    out.rule_keys = list(dict.fromkeys(rule_key(k.strip()) for k in out.rule_keys if k.strip()))
     keys_ok = (bool(out.rule_keys) and set(out.rule_keys) <= keys) if require_rule_keys else True
     if not keys_ok:
         errors.append(f"rule keys {out.rule_keys} must be a non-empty subset of {sorted(keys)}")

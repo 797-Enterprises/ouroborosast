@@ -567,3 +567,25 @@ def test_sanitizer_agent_sees_helper_module(tmp_path: Path) -> None:
         asyncio.run(agents.sanitizer(Capture(), tmp_path, [f], {}, 10))  # type: ignore[arg-type]
     assert 'path="lib/enc.js"' in seen[0] and "module.exports" in seen[0]
     assert SanitizerOutput  # schema import stays used
+
+
+def test_snyk_sanitizer_rule_keys_are_normalised(tmp_path: Path) -> None:
+    from ouroborosast.models import SanitizerOutput
+    from ouroborosast.snyk import check
+
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "enc.js").write_text(
+        "function toEntities(v) {\n  return v;\n}\nmodule.exports = { toEntities };\n"
+    )
+    (tmp_path / "app.js").write_text("var enc = require('./lib/enc');\nres.send(enc.toEntities(req.query.q));\n")
+    f = Finding(
+        rule_id="snyk:javascript/XSS", path="app.js", start_line=2, end_line=2, message="xss", flow=["app.js:2"]
+    )
+    out = SanitizerOutput(
+        feasible=True, reasoning="", function_name="toEntities", fully_qualified_name="lib.enc.toEntities",
+        defined_in="lib/enc.js", rule_keys=["javascript/XSS", "snyk:javascript/XSS", "XSS"], clears=[0],
+    )  # fmt: skip
+    res = check(tmp_path, out, [f], [])
+    assert res.rule_keys_match and out.rule_keys == ["XSS"]
+    out.rule_keys = ["javascript/Sqli"]
+    assert not check(tmp_path, out, [f], []).rule_keys_match  # still no broader than the findings
