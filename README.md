@@ -353,7 +353,8 @@ everything.
     max-iterations: 3
 ```
 
-Path outputs (`sarif`, `sarif-snyk-code`, `sarif-snyk-sca`, `report`, `out-dir`) are
+Path outputs (`sarif`, `sarif-snyk-code`, `sarif-snyk-sca`, `report`, `rules-report`,
+`rules-summary`, `out-dir`) are
 absolute and are set only when the file exists, so a caller can test `!= ''` before an
 upload. Exclude the rules folder from scanning in your profile: rule test files are
 vulnerable on purpose. A working example is the
@@ -364,6 +365,18 @@ required reviewers. Allow Actions to create PRs under Settings → Actions → G
 
 All actions are pinned by SHA, Dependabot keeps them and `uv.lock` current, and the
 OpenGrep and OPA binaries are pinned and checksum-verified.
+
+### Rules report
+
+A tune run also writes `rules.html`: every custom rule, tuned override, OpenGrep sanitizer,
+Snyk Rule Extension proposal and ledger entry, each marked new, changed or unchanged in
+this run (from `git status` of the rules directory). Overrides are shown as a diff against
+the upstream rule, every rule's OpenGrep test is run, and accepted changes carry the judge's
+rationale. Its Markdown form goes to the job summary. Locally:
+
+```bash
+uv run ouroborosast rules-report --run .ouroborosast/out/run.json
+```
 
 ## Layout
 

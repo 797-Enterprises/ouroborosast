@@ -451,3 +451,61 @@ def test_sanitizer_export_visibility() -> None:
     assert not _is_exported("esc", ".js", "function esc(s) { return s }\nfunction main() { esc(1) }")
     assert not _is_exported("_esc", ".py", "")
     assert _is_exported("anything", ".php", "")
+
+
+def test_rules_report_marks_changes_and_escapes(workspace: HarnessConfig, tmp_path: Path) -> None:
+    import subprocess
+
+    from ouroborosast.rules import Ruleset
+    from ouroborosast.rules_report import render_html, render_markdown, write
+
+    rules = workspace.rules_dir
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", "-C", str(rules), *a], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "seed")
+
+    rs = Ruleset.load(rules)
+    rule = {
+        "id": "ouroborosast.demo-<script>",
+        "message": "user input reaches <b>eval</b>",
+        "severity": "ERROR",
+        "languages": ["javascript"],
+        "metadata": {"cwe": ["CWE-95: Eval Injection"]},
+        "mode": "taint",
+        "pattern-sources": [{"pattern": "req.query"}],
+        "pattern-sinks": [{"pattern": "eval(...)"}],
+        "pattern-sanitizers": [{"pattern": "toSafeExpr(...)"}],
+    }
+    rs.write_custom(rule, "// ruleid: ouroborosast.demo-<script>\neval(req.query.x)\n", ".js")
+    run = tmp_path / "run.json"
+    run.write_text(
+        json.dumps(
+            {
+                "stop_reason": "converged",
+                "proposals": [
+                    {
+                        "accepted": True,
+                        "rule_id": "ouroborosast.demo-<script>",
+                        "summary": "closes an FN",
+                        "judge": {"decision": "approve", "posture_impact": "improves", "overfitting_risk": "low",
+                                  "rationale": "sound"},
+                        "validation": {"fps_removed": [], "tps_lost": []},
+                    }
+                ],
+            }
+        )
+    )  # fmt: skip
+    cat = write(workspace, tmp_path / "out", run_report=run, run_tests=False)
+    card = next(r for r in cat.rules if r.origin == "custom")
+    assert card.change == "new" and card.test_file and card.why == "closes an FN sound"
+    assert card.sanitizers and card.added_sanitizers  # a custom rule has no upstream to compare with
+    page = render_html(cat)
+    assert "<b>eval</b>" not in page and "&lt;b&gt;eval&lt;/b&gt;" in page
+    assert "new in this run" in page and "converged" in page
+    md = render_markdown(cat)
+    assert "| new | `ouroborosast.demo-<script>` | custom | ERROR | n/a |" in md
+    assert (tmp_path / "out" / "rules.html").is_file() and (tmp_path / "out" / "rules.json").is_file()

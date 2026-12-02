@@ -464,6 +464,36 @@ def render_report(verbose: Verbose = False) -> None:
     console.print(f"rendered {jpath.with_name('report.html')}")
 
 
+@app.command("rules-report")
+def rules_report_cmd(
+    target: Target = None,
+    out_dir: Annotated[
+        Path | None, typer.Option(help="Where to write rules.html/.md/.json (default: the out dir).")
+    ] = None,
+    run: Annotated[
+        Path | None, typer.Option(help="A run's run.json, to show the judge's reasoning for each accepted change.")
+    ] = None,
+    tests: Annotated[bool, typer.Option(help="Run each rule's OpenGrep test and show the result.")] = True,
+    verbose: Verbose = False,
+) -> None:
+    """Catalog of every custom rule, tuned override, sanitizer and ledger entry, marking what changed.
+
+    "Changed" is uncommitted git state of the rules directory, so in CI it means "changed by this run".
+    """
+    _setup_logging(verbose)
+    from .rules_report import write
+
+    cfg = _config(target=target)
+    if cfg.fetch_baseline:
+        fetch_baseline(cfg.baseline, cfg.baseline_dir)
+    dest = out_dir or cfg.out_dir
+    cat = write(cfg, dest, run_report=run, run_tests=tests)
+    console.print(
+        f"{len(cat.rules)} rules ({len(cat.changed())} changed), {len(cat.snyk)} Snyk proposals, "
+        f"{len(cat.ledger)} ledger entries -> {dest / 'rules.html'}"
+    )
+
+
 @app.command()
 def scan(target: Target = None, verbose: Verbose = False) -> None:
     """OpenGrep scan with the effective ruleset only (no LLM). Prints SARIF path."""

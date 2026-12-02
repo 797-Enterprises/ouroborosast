@@ -79,6 +79,14 @@ outputs:
   sarif-snyk-sca:
     description: Path to the Snyk Open Source SARIF (when scanned).
     value: ${{ steps.run.outputs.sarif-snyk-sca }}
+  rules-report:
+    description: >-
+      Path to rules.html (tune mode): every custom rule, tuned override, sanitizer and ledger
+      entry, with what this run added or changed, diffs against upstream and rule-test results.
+    value: ${{ steps.run.outputs.rules-report }}
+  rules-summary:
+    description: Path to rules.md, the Markdown summary of the same (also written to the job summary).
+    value: ${{ steps.run.outputs.rules-summary }}
   out-dir:
     description: Absolute path of the run's output folder (reports, decisions, SARIF).
     value: ${{ steps.run.outputs.out-dir }}
@@ -150,5 +158,13 @@ runs:
         emit sarif "${out}/triaged.sarif"
         emit report "${out}/report.json"
         emit sarif-snyk-sca "${out}/snyk-sca-results.sarif"
+        # The rules catalog reads git status of the rules dir, so it must run before anything commits.
+        if uv run --frozen --no-dev ouroborosast rules-report --target "${TARGET}" --out-dir "${out}" --run "${out}/run.json"; then
+          emit rules-report "${out}/rules.html"
+          emit rules-summary "${out}/rules.md"
+          cat "${out}/rules.md" >> "${GITHUB_STEP_SUMMARY}"
+        else
+          echo "::warning::rules report could not be generated"
+        fi
         echo "stop-reason=$(jq -r .stop_reason "${out}/report.json" 2>/dev/null || echo error)" >> "${GITHUB_OUTPUT}"
         exit "${rc}"
