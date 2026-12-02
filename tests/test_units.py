@@ -488,6 +488,15 @@ def test_rules_report_marks_changes_and_escapes(workspace: HarnessConfig, tmp_pa
         json.dumps(
             {
                 "stop_reason": "converged",
+                "usage": {
+                    "cost_basis": "price-table estimate", "calls": 3, "cache_hits": 1, "input_tokens": 1000,
+                    "cache_read_tokens": 500, "cache_write_tokens": 0, "output_tokens": 400, "cost_usd": 1.5,
+                    "by_model": {"claude-opus-5-5": {"calls": 1, "input_tokens": 400, "output_tokens": 100,
+                                                     "cost_usd": 1.0}},
+                    "by_task": {"triage": {"calls": 2, "input_tokens": 600, "output_tokens": 300, "cost_usd": 0.5}},
+                    "by_iteration": [{"iteration": 1, "calls": 3, "input_tokens": 1000, "output_tokens": 400,
+                                      "cost_usd": 1.5}],
+                },
                 "proposals": [
                     {
                         "accepted": True,
@@ -510,6 +519,9 @@ def test_rules_report_marks_changes_and_escapes(workspace: HarnessConfig, tmp_pa
     assert "new in this run" in page and "converged" in page
     md = render_markdown(cat)
     assert "| new | `ouroborosast.demo-<script>` | custom | ERROR | n/a |" in md
+    assert "**$1.50** estimated · **3** API calls (+1 from harness cache) · **1,500** input tokens" in md
+    assert "| `claude-opus-5-5` | 1 | 400 | 100 | $1.00 | 67% |" in md and "| `iteration 1` |" in md
+    assert "Run cost" in page and "$1.50" in page
     assert (tmp_path / "out" / "rules.html").is_file() and (tmp_path / "out" / "rules.json").is_file()
 
 

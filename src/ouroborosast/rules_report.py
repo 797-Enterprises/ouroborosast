@@ -91,6 +91,7 @@ class Catalog(BaseModel):
     snyk: list[SnykProposalRow] = Field(default_factory=list)
     ledger: list[LedgerRow] = Field(default_factory=list)
     run_stop_reason: str = ""
+    usage: dict[str, Any] = Field(default_factory=dict)  # the tune run's token and cost totals
 
     def by(self, origin: str) -> list[RuleCard]:
         return [r for r in self.rules if r.origin == origin]
@@ -177,6 +178,7 @@ def collect(cfg: HarnessConfig, run_report: dict[str, Any] | None = None, run_te
         git_head=(_git(rules_dir, "rev-parse", "--short", "HEAD") or "").strip(),
         baseline_ref=cfg.baseline.ref,
         run_stop_reason=str((run_report or {}).get("stop_reason") or ""),
+        usage=dict((run_report or {}).get("usage") or {}),
     )
     for qid, e in sorted(rs.entries.items()):
         if e.origin == "baseline":
@@ -352,6 +354,18 @@ def _tiles(cat: Catalog) -> str:
                 tile("Ledger entries", len(cat.ledger), f"{active} active"),
                 tile("Rule tests", "all pass" if not failing else f"{failing} failing", f"{len(cat.rules)} rules"),
             ]
+            + (
+                [
+                    tile(
+                        "Run cost",
+                        f"${float(u.get('cost_usd', u.get('estimated_cost_usd', 0)) or 0):.2f}",
+                        f"{_n(u, 'input_tokens', 'cache_read_tokens', 'cache_write_tokens'):,} in / "
+                        f"{_n(u, 'output_tokens'):,} out tokens",
+                    )
+                ]
+                if (u := cat.usage).get("calls")
+                else []
+            )
         )
         + "</div>"
     )
@@ -464,8 +478,53 @@ def render_markdown(cat: Catalog) -> str:
             "",
             "Snyk Code Rule Extension proposals: " + ", ".join(f"`{p.fully_qualified_name}`" for p in cat.snyk),
         ]
+    lines += _usage_markdown(cat.usage)
     lines += ["", "Full catalog with diffs and tests: the `rules.html` file in the run artifact."]
     return "\n".join(lines) + "\n"
+
+
+def _n(u: dict[str, Any], *keys: str) -> int:
+    return sum(int(u.get(k, 0) or 0) for k in keys)
+
+
+def _usage_markdown(u: dict[str, Any]) -> list[str]:
+    """Token and cost section of the step summary; empty when the run recorded no usage."""
+    if not u or not u.get("calls"):
+        return []
+    total = float(u.get("cost_usd", u.get("estimated_cost_usd", 0)) or 0)
+    calls = _n(u, "calls")
+    lines = [
+        "",
+        "### Token usage and cost",
+        "",
+        f"**${total:.2f}** estimated · **{calls}** API calls (+{_n(u, 'cache_hits')} from harness cache) · "
+        f"**{_n(u, 'input_tokens', 'cache_read_tokens', 'cache_write_tokens'):,}** input tokens "
+        f"({_n(u, 'cache_read_tokens'):,} from prompt cache) · **{_n(u, 'output_tokens'):,}** output tokens",
+        "",
+        f"<sub>{u.get('cost_basis', 'estimate')}</sub>",
+    ]
+    groups: list[tuple[str, list[tuple[str, dict[str, Any]]]]] = [
+        ("Model", sorted((u.get("by_model") or {}).items(), key=lambda kv: -float(kv[1].get("cost_usd", 0) or 0))),
+        ("Iteration", [(f"iteration {d.get('iteration')}", d) for d in u.get("by_iteration") or []]),
+        ("Task", sorted((u.get("by_task") or {}).items(), key=lambda kv: -float(kv[1].get("cost_usd", 0) or 0))),
+    ]
+    for label, rows in groups:
+        rows = [(k, v) for k, v in rows if isinstance(v, dict) and "cost_usd" in v and v.get("calls")]
+        if not rows:
+            continue
+        lines += [
+            "",
+            f"| {label} | Calls | Input | Output | Cost | Share |",
+            "|---|--:|--:|--:|--:|--:|",
+        ]
+        for name, v in rows:
+            cost = float(v.get("cost_usd", 0) or 0)
+            share = f"{cost / total * 100:.0f}%" if total else "-"
+            lines.append(
+                f"| `{name}` | {_n(v, 'calls')} | {_n(v, 'input_tokens', 'cache_read_tokens', 'cache_write_tokens'):,} "
+                f"| {_n(v, 'output_tokens'):,} | ${cost:.2f} | {share} |"
+            )
+    return lines
 
 
 def write(cfg: HarnessConfig, out_dir: Path, run_report: Path | None = None, run_tests: bool = True) -> Catalog:

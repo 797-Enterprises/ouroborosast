@@ -372,7 +372,8 @@ A tune run also writes `rules.html`: every custom rule, tuned override, OpenGrep
 Snyk Rule Extension proposal and ledger entry, each marked new, changed or unchanged in
 this run (from `git status` of the rules directory). Overrides are shown as a diff against
 the upstream rule, every rule's OpenGrep test is run, and accepted changes carry the judge's
-rationale. Its Markdown form goes to the job summary. Locally:
+rationale. Its Markdown form goes to the job summary, with the run's token usage and
+estimated cost by model, iteration and task. Locally:
 
 ```bash
 uv run ouroborosast rules-report --run .ouroborosast/out/run.json
