@@ -30,7 +30,10 @@ shipped.
 For every finding also report the evidence behind the verdict, separately from severity:
 - sanitization_found: yes if attacker-influenced data is neutralised for this sink \
 (context-correct encoding, escaping, parameterisation, allowlist validation) on every path \
-shown; no if it is not; unsure if the path is not fully visible.
+shown; no if it is not; unsure if the path is not fully visible. When the prompt includes \
+the definition of a first-party helper called on the path, decide from its implementation: \
+a helper that provably neutralises the input for this sink is sanitization (yes); one that \
+only looks like it by name, or misses a case the sink needs, is not.
 - attack_feasible: yes if an attacker can reach and trigger the sink as deployed; no if \
 not (constant input, unreachable, admin-only by design); unsure otherwise.
 - evidence_level: strong when you can see the whole path from source to sink, moderate \

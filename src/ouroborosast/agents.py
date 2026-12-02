@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import prompts
+from .callees import callee_context
 from .llm import LLM, LLMRefusal
 from .models import (
     Candidate,
@@ -78,6 +79,23 @@ def flow_context(root: Path, path: str, lo: int, hi: int, group: Sequence[Findin
     return ("\n\nCode at the data-flow steps outside the excerpt above:\n" + "\n".join(parts)) if parts else ""
 
 
+def _flagged_lines(path: str, group: Sequence[Finding]) -> set[int]:
+    lines: set[int] = set()
+    for f in group:
+        lines.update(range(f.start_line, f.end_line + 1))
+        for step in f.flow:
+            p, _, n = step.rpartition(":")
+            if p == path and n.isdigit():
+                lines.add(int(n))
+    return lines
+
+
+def _shown(root: Path, path: str, lo: int, hi: int, context_lines: int) -> tuple[int, int]:
+    """Line range of ``path`` that ``excerpt`` puts in the prompt."""
+    n = len(read_lines(root, path))
+    return (1, n) if n <= context_lines * 4 else (lo - context_lines, hi + context_lines)
+
+
 async def triage(
     llm: LLM,
     root: Path,
@@ -85,8 +103,14 @@ async def triage(
     rule_yaml: dict[str, str],
     context_lines: int,
     task: str = "triage",
+    exclude: Sequence[str] = (),
 ) -> list[TriageRecord]:
-    """Triage findings, one LLM call per file. Refusals/errors fail safe to 'uncertain'."""
+    """Triage findings, one LLM call per file. Refusals/errors fail safe to 'uncertain'.
+
+    Besides the excerpt and the data-flow steps, the prompt carries the definitions of
+    first-party functions called on the flagged lines, so a custom sanitizer in another
+    module is judged from its implementation rather than its name.
+    """
     by_file: dict[str, list[Finding]] = defaultdict(list)
     for f in findings:
         by_file[f.path].append(f)
@@ -103,6 +127,9 @@ async def triage(
             + "\n\n"
             + untrusted(path, excerpt(root, path, lo, hi, context_lines))
             + flow_context(root, path, lo - context_lines, hi + context_lines, group)
+            + callee_context(
+                root, path, _flagged_lines(path, group), _shown(root, path, lo, hi, context_lines), exclude
+            )
         )
         try:
             out = await llm.structured(role="worker", task=task, system=prompts.TRIAGE, user=user, schema=TriageOutput)

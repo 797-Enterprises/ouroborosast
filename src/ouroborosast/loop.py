@@ -219,7 +219,9 @@ class Harness:
         ledger = Ledger.load(self.cfg.suppressions_path)
         applied = ledger.applicable(findings, date.today())
         to_triage = [f for f in findings if f.key not in applied]
-        records = await agents.triage(self.llm, self.target, to_triage, rule_text, self.cfg.context_lines, task=task)
+        records = await agents.triage(
+            self.llm, self.target, to_triage, rule_text, self.cfg.context_lines, task=task, exclude=self.cfg.exclude
+        )
         await self.classify(records)
         for f in findings:
             if (e := applied.get(f.key)) is not None:
@@ -355,6 +357,7 @@ class Harness:
             {c.finding.rule_id: "(reported by an independent manual review; no rule)" for c in to_verify},
             self.cfg.context_lines,
             task="verify",
+            exclude=self.cfg.exclude,
         )
         await self.classify(verdicts)
         by_key = {v.finding_key: v for v in verdicts}
@@ -781,7 +784,9 @@ class Harness:
 
     async def _count_fp(self, hits: list[Finding], rule: dict[str, Any] | None) -> int:
         text = {h.rule_id: dump_rule(rule) if rule else "" for h in hits}
-        recs = await agents.triage(self.llm, self.target, hits, text, self.cfg.context_lines, task="triage:new")
+        recs = await agents.triage(
+            self.llm, self.target, hits, text, self.cfg.context_lines, task="triage:new", exclude=self.cfg.exclude
+        )
         await self.classify(recs)
         # Hits that land on a confirmed LLM finding are true positives by construction.
         confirmed = [c for c in self.candidates or [] if c.confirmed]

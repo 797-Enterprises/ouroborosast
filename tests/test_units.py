@@ -511,3 +511,30 @@ def test_rules_report_marks_changes_and_escapes(workspace: HarnessConfig, tmp_pa
     md = render_markdown(cat)
     assert "| new | `ouroborosast.demo-<script>` | custom | ERROR | n/a |" in md
     assert (tmp_path / "out" / "rules.html").is_file() and (tmp_path / "out" / "rules.json").is_file()
+
+
+def test_callee_context_shows_first_party_helpers(tmp_path: Path) -> None:
+    from ouroborosast.callees import callee_context
+
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "enc.js").write_text(
+        "var MAP = {\n  '<': '&lt;'\n};\n\nfunction toEntities(v) {\n"
+        "  return String(v).split('').map(c => MAP[c] || c).join('');\n}\n"
+        "module.exports = { toEntities: toEntities };\n"
+    )
+    (tmp_path / "node_modules" / "x").mkdir(parents=True)
+    (tmp_path / "node_modules" / "x" / "i.js").write_text("function send(a) {}\n")
+    (tmp_path / "app.js").write_text(
+        "var enc = require('./lib/enc');\nfunction local(x) { return x; }\n"
+        "app.get('/', function (req, res) {\n  res.send('<p>' + enc.toEntities(local(req.query.q)) + '</p>');\n});\n"
+    )
+    (tmp_path / "svc.py").write_text("def clean(v):\n    return int(v)\n\nprint(clean(input()))\n")
+
+    ctx = callee_context(tmp_path, "app.js", {4}, (1, 5))
+    assert "definition of toEntities" in ctx and "var MAP = {" in ctx  # helper plus the table it reads
+    assert "definition of send" not in ctx  # library code (node_modules) is never resolved
+    assert "definition of local" not in ctx  # already inside the excerpt shown
+    assert "BEGIN REPOSITORY CONTENT" in ctx  # framed as untrusted data
+    py = callee_context(tmp_path, "svc.py", {4}, (4, 4))
+    assert "definition of clean" in py and "return int(v)" in py
+    assert callee_context(tmp_path, "app.js", {1}, (2, 2)) == ""
