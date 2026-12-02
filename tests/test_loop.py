@@ -583,3 +583,18 @@ def test_failed_sca_never_reuses_stale_sarif(workspace: HarnessConfig, tmp_path:
     stale.write_text('{"runs": []}')  # left over from an earlier, different scan
     sarif, err = SnykSCA(stub_snyk_test(tmp_path, None, rc=2)).scan(workspace.target, workspace.out_dir)
     assert sarif is None and err and not stale.exists()
+
+
+def test_gate_snyk_code_failure_fails_closed(workspace: HarnessConfig, tmp_path: Path) -> None:
+    from ouroborosast.gate import run_gate
+    from ouroborosast.policy import PolicyEngine
+
+    stub = tmp_path / "snyk"
+    stub.write_text("#!/bin/sh\necho 'ERROR Authentication error (SNYK-0005)' >&2\nexit 2\n")
+    stub.chmod(0o755)
+    workspace.scanners = ["opengrep", "snyk-code"]
+    workspace.snyk_bin = str(stub)
+    res = run_gate(workspace, PolicyEngine(workspace.policy_dir, workspace.opa_bin))
+    assert not res.passed
+    assert any(r.startswith("Snyk Code was requested but did not run") and "SNYK-0005" in r for r in res.reasons)
+    assert [p.name for p in res.sarif] == ["opengrep-gated.sarif"]  # OpenGrep results still published

@@ -341,6 +341,22 @@ test_gate_sca_failure_fails_closed if {
 	not d.pass
 }
 
+test_gate_snyk_code_failure_fails_closed if {
+	d := gate.decision with input as {
+		"counts": {"ERROR": 0}, "ledger_ok": true, "expired": 0,
+		"snyk_code": {"ran": false, "error": "snyk code test failed (rc=2): Authentication error"},
+	}
+	not d.pass
+}
+
+test_gate_snyk_code_ran_passes if {
+	d := gate.decision with input as {
+		"counts": {"ERROR": 0}, "ledger_ok": true, "expired": 0,
+		"snyk_code": {"ran": true, "error": ""},
+	}
+	d.pass
+}
+
 test_gate_no_manifest_warns_only if {
 	d := gate.decision with input as {
 		"counts": {"ERROR": 0}, "ledger_ok": true, "expired": 0,

@@ -347,10 +347,17 @@ everything.
 - uses: 797-Enterprises/ouroborosast@<commit-sha>   # pin to a SHA, not a tag
   with:
     target: .
-    rules-dir: security/opengrep-rules   # your rules; updates land in your checkout
+    config: .github/ouroborosast/config.toml   # your profile: excludes, baseline paths
+    rules-dir: .github/ouroborosast/rules      # your rules; updates land in your checkout
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     max-iterations: 3
 ```
+
+Path outputs (`sarif`, `sarif-snyk-code`, `sarif-snyk-sca`, `report`, `out-dir`) are
+absolute and are set only when the file exists, so a caller can test `!= ''` before an
+upload. Exclude the rules folder from scanning in your profile: rule test files are
+vulnerable on purpose. A working example is the
+[nodejs-goof setup](https://github.com/snyk-schmidtty/nodejs-goof/tree/master/.github/ouroborosast).
 
 Repository setup: add an `ANTHROPIC_API_KEY` secret, ideally on an `llm` environment with
 required reviewers. Allow Actions to create PRs under Settings → Actions → General.

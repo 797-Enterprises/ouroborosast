@@ -46,6 +46,12 @@ deny contains sprintf("Snyk Open Source was requested but did not run: %s", [inp
 	not object.get(input.sca, "no_manifest", false)
 }
 
+# Fail closed: Snyk Code was requested but could not run (auth, network, org entitlement).
+deny contains sprintf("Snyk Code was requested but did not run: %s", [input.snyk_code.error]) if {
+	input.snyk_code != null
+	not input.snyk_code.ran
+}
+
 warn contains "Snyk Open Source found no supported manifest; no dependency results" if {
 	input.sca != null
 	not input.sca.ran

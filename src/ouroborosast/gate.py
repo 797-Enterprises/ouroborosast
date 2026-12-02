@@ -19,7 +19,7 @@ from .opengrep import OpenGrep
 from .policy import PolicyEngine
 from .rules import Ruleset, fetch_baseline
 from .sarif import annotate, load_findings
-from .snyk import ScaIssue, SnykCode, SnykSCA, annotate_sca, load_sca
+from .snyk import ScaIssue, SnykCode, SnykError, SnykSCA, annotate_sca, load_sca
 from .snyk import annotate as snyk_annotate
 from .snyk import load as snyk_load
 from .suppressions import Ledger
@@ -57,9 +57,14 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
     findings: list[Finding] = load_findings(og_sarif, rs.ids)
     snyk_findings: list[Finding] = []
     snyk_sarif: Path | None = None
+    snyk_error = ""
     if "snyk-code" in cfg.scanners:
-        snyk_sarif = SnykCode(cfg.snyk_bin, cfg.snyk_org).scan(cfg.target, out / "snyk.sarif")
-        snyk_findings, _, _, _, _ = snyk_load(snyk_sarif, cfg.target, cfg.exclude)
+        try:
+            snyk_sarif = SnykCode(cfg.snyk_bin, cfg.snyk_org).scan(cfg.target, out / "snyk.sarif")
+            snyk_findings, _, _, _, _ = snyk_load(snyk_sarif, cfg.target, cfg.exclude)
+        except SnykError as e:  # fail closed through policy, but still emit the OpenGrep SARIF
+            snyk_error = " ".join(str(e).split())[:300]
+            log.error("Snyk Code did not run: %s", snyk_error)
 
     sca_issues: list[ScaIssue] = []
     sca_findings: list[Finding] = []
@@ -96,6 +101,7 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
             "counts": counts,
             "ledger_ok": ledger_ok,
             "expired": expired,
+            "snyk_code": {"ran": snyk_sarif is not None, "error": snyk_error} if "snyk-code" in cfg.scanners else None,
             "sca": {
                 "ran": sca_sarif is not None,
                 "counts": sca_counts,

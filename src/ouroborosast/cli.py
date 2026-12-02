@@ -294,7 +294,7 @@ def gate(
     console.print("sarif: " + " ".join(str(p) for p in res.sarif))
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a") as fh:
-            fh.write(f"gate={'pass' if res.passed else 'fail'}\nsarif={res.sarif[0]}\n")
+            fh.write(f"gate={'pass' if res.passed else 'fail'}\nsarif={res.sarif[0].resolve()}\n")
     if not res.passed:
         raise typer.Exit(1)
 

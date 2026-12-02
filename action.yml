@@ -51,6 +51,11 @@ inputs:
       Defaults to the rules shipped with this action. Set it when calling the action
       from another repository so rule updates land in your checkout.
     default: ""
+  config:
+    description: >-
+      Target profile TOML (exclude, baseline paths, Snyk args), relative to the workspace.
+      Defaults to the profile shipped with this action.
+    default: ""
   fail-on-unconverged:
     description: Fail the step if rates remain above threshold.
     default: "false"
@@ -68,6 +73,15 @@ outputs:
   gate:
     description: pass | fail (gate mode)
     value: ${{ steps.run.outputs.gate }}
+  sarif-snyk-code:
+    description: Path to the Snyk Code SARIF with ledger suppressions marked (gate mode, when scanned).
+    value: ${{ steps.run.outputs.sarif-snyk-code }}
+  sarif-snyk-sca:
+    description: Path to the Snyk Open Source SARIF (when scanned).
+    value: ${{ steps.run.outputs.sarif-snyk-sca }}
+  out-dir:
+    description: Absolute path of the run's output folder (reports, decisions, SARIF).
+    value: ${{ steps.run.outputs.out-dir }}
 
 runs:
   using: composite
@@ -106,6 +120,7 @@ runs:
         OUROBOROSAST_FN_RATE_MAX: ${{ inputs.fn-rate-max }}
         TARGET: ${{ github.workspace }}/${{ inputs.target }}
         RULES_DIR_INPUT: ${{ inputs.rules-dir }}
+        CONFIG_INPUT: ${{ inputs.config }}
         MODE: ${{ inputs.mode }}
         SCANNERS: ${{ inputs.scanners }}
         FAIL_FLAG: ${{ inputs.fail-on-unconverged == 'true' && '--fail-on-unconverged' || '--no-fail-on-unconverged' }}
@@ -115,19 +130,25 @@ runs:
         [[ -z "${OUROBOROSAST_FP_RATE_MAX}" ]] && unset OUROBOROSAST_FP_RATE_MAX
         [[ -z "${OUROBOROSAST_FN_RATE_MAX}" ]] && unset OUROBOROSAST_FN_RATE_MAX
         if [[ -n "${RULES_DIR_INPUT}" ]]; then export OUROBOROSAST_RULES_DIR="${GITHUB_WORKSPACE}/${RULES_DIR_INPUT}"; fi
+        if [[ -n "${CONFIG_INPUT}" ]]; then export OUROBOROSAST_CONFIG="${GITHUB_WORKSPACE}/${CONFIG_INPUT}"; fi
+        out="${GITHUB_ACTION_PATH}/.ouroborosast/out"
+        # Emit a path output only when the file exists, so callers can test `!= ''`.
+        emit() { if [[ -f "$2" ]]; then echo "$1=$2" >> "${GITHUB_OUTPUT}"; fi; }
+        echo "out-dir=${out}" >> "${GITHUB_OUTPUT}"
         uv sync --frozen --no-dev
         scanner_args=()
         for s in ${SCANNERS}; do scanner_args+=(--scanner "${s}"); done
+        rc=0
         if [[ "${MODE}" == "gate" ]]; then
-          uv run --frozen --no-dev ouroborosast gate --target "${TARGET}" "${scanner_args[@]}"
-          exit $?
+          uv run --frozen --no-dev ouroborosast gate --target "${TARGET}" ${scanner_args[@]+"${scanner_args[@]}"} || rc=$?
+          emit sarif-snyk-code "${out}/gate/snyk-gated.sarif"
+          emit sarif-snyk-sca "${out}/gate/snyk-sca-gated.sarif"
+          exit "${rc}"
         fi
         if [[ -z "${ANTHROPIC_API_KEY}" ]]; then echo "tune mode needs anthropic-api-key" >&2; exit 2; fi
-        rc=0
-        uv run --frozen --no-dev ouroborosast run --target "${TARGET}" "${scanner_args[@]}" "${FAIL_FLAG}" || rc=$?
-        {
-          echo "sarif=${GITHUB_ACTION_PATH}/.ouroborosast/out/triaged.sarif"
-          echo "report=${GITHUB_ACTION_PATH}/.ouroborosast/out/report.json"
-          echo "stop-reason=$(jq -r .stop_reason .ouroborosast/out/report.json 2>/dev/null || echo error)"
-        } >> "${GITHUB_OUTPUT}"
+        uv run --frozen --no-dev ouroborosast run --target "${TARGET}" ${scanner_args[@]+"${scanner_args[@]}"} "${FAIL_FLAG}" || rc=$?
+        emit sarif "${out}/triaged.sarif"
+        emit report "${out}/report.json"
+        emit sarif-snyk-sca "${out}/snyk-sca-results.sarif"
+        echo "stop-reason=$(jq -r .stop_reason "${out}/report.json" 2>/dev/null || echo error)" >> "${GITHUB_OUTPUT}"
         exit "${rc}"
