@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="200" alt="OuroborosAST logo: a snake swallowing its tail around a syntax tree">
+</p>
+
 # OuroborosAST
 
 [![CI](https://github.com/797-Enterprises/ouroborosast/actions/workflows/ci.yml/badge.svg)](https://github.com/797-Enterprises/ouroborosast/actions/workflows/ci.yml)
