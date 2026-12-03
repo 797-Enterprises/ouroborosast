@@ -50,7 +50,7 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
     if cfg.fetch_baseline:
         fetch_baseline(cfg.baseline, cfg.baseline_dir)
     rs = Ruleset.load(cfg.rules_dir, cfg.rule_categories)
-    eff = rs.materialise(cfg.work_dir / "effective-gate")
+    eff = rs.materialise(cfg.work_dir / "effective-gate", cfg.rule_path_excludes)
     og_sarif = OpenGrep(cfg.opengrep_bin, cfg.opengrep_timeout_s).scan(
         [eff], cfg.target, out / "opengrep.sarif", cfg.exclude
     )

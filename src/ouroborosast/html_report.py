@@ -362,6 +362,7 @@ _OUTCOME = {
     "rule_review": ("review", "rule-tier review"),
     "deny": ("no", "denied"),
     "existing": ("info", "already in ledger"),
+    "snyk_ignore": ("warn", "proposed as Snyk ignore"),
 }
 _HEALTH = {
     "applied": ("ok", "applied"),

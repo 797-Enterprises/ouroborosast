@@ -122,8 +122,9 @@ def annotate(
 ) -> None:
     """Write a copy of the SARIF with triage verdicts attached.
 
-    Only findings covered by an approved ledger entry get a SARIF ``suppressions`` entry,
-    which code scanning shows as dismissed with the justification. An LLM false-positive
+    Only findings covered by an approved ledger entry get a SARIF ``suppressions`` entry.
+    Code scanning does not act on it (the alert still opens); ``ouroborosast dismiss-alerts``
+    dismisses those alerts through the API after upload. An LLM false-positive
     verdict on its own is an annotation, not a suppression. Every result gets
     ``properties.ouroborosast`` with verdict, confidence, rationale and fingerprint.
     """

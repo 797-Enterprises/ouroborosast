@@ -598,3 +598,48 @@ def test_gate_snyk_code_failure_fails_closed(workspace: HarnessConfig, tmp_path:
     assert not res.passed
     assert any(r.startswith("Snyk Code was requested but did not run") and "SNYK-0005" in r for r in res.reasons)
     assert [p.name for p in res.sarif] == ["opengrep-gated.sarif"]  # OpenGrep results still published
+
+
+async def test_unparseable_proposal_gets_one_yaml_repair(workspace: HarnessConfig) -> None:
+    good = _good_tune()
+    broken = good.model_copy(update={"rule_yaml": good.rule_yaml + "\n    bogus: { unclosed: [\n"})
+    llm = FakeLLM(workspace.target, tune=broken, author=_good_author(), repair=good.rule_yaml)
+    result = await _harness(workspace, llm).run()
+    assert "repair" in llm.calls
+    tunes = [p for p in result.proposals if p.kind == "tune"]
+    assert tunes and tunes[0].accepted
+
+
+async def test_closed_targets_are_remembered_across_runs(workspace: HarnessConfig) -> None:
+    workspace.max_iterations = 1
+    await _harness(workspace, FakeLLM(workspace.target)).run()  # nothing tunable, nothing feasible
+    closed = yaml.safe_load(workspace.closed_targets_path.read_text())["closed"]
+    assert {c["target"].split(":")[0] for c in closed} == {"tune", "author"}
+
+    llm = FakeLLM(workspace.target, tune=_good_tune(), author=_good_author())
+    await _harness(workspace, llm).run()
+    assert "tune" not in llm.calls and "author" not in llm.calls  # same evidence: skipped
+
+    workspace.remember_closed_targets = False
+    llm = FakeLLM(workspace.target, tune=_good_tune(), author=_good_author())
+    await _harness(workspace, llm).run()
+    assert "tune" in llm.calls
+
+
+async def test_snyk_code_fps_become_snyk_ignore_proposals(workspace: HarnessConfig, tmp_path: Path) -> None:
+    from .conftest import snyk_sarif, stub_snyk
+
+    sarif = snyk_sarif([("javascript/XSS", 11, [10, 11]), ("javascript/XSS", 15, [14, 15])])
+    for i, res in enumerate(sarif["runs"][0]["results"]):
+        res["fingerprints"] = {"snyk/asset/finding/v1": f"finding-{i}"}
+    workspace.scanners = ["opengrep", "snyk-code"]
+    workspace.snyk_bin = stub_snyk(tmp_path, sarif)
+    workspace.max_iterations = 1
+    result = await _harness(workspace, FakeLLM(workspace.target)).run()
+
+    [o] = [o for o in result.suppression_outcomes if o.rule_id == "snyk:javascript/XSS"]
+    assert o.outcome == "snyk_ignore" and o.entry_id == "finding-0"
+    [ign] = yaml.safe_load(workspace.snyk_ignores_path.read_text())["ignores"]
+    assert (ign["finding_id"], ign["path"], ign["line"]) == ("finding-0", "app.js", 11)
+    ledger = yaml.safe_load(workspace.suppressions_path.read_text()) if workspace.suppressions_path.exists() else {}
+    assert not any(e["rule_id"].startswith("snyk:") for e in (ledger or {}).get("suppressions") or [])

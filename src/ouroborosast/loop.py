@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from . import agents
 from . import rift as rift_mod
 from . import snyk as snyk_mod
+from .closed_targets import ClosedTargets, digest
 from .config import HarnessConfig
 from .llm import LLM, ApiLimitReached, BudgetExceeded, LLMRefusal
 from .matching import family, match, match_snyk
@@ -44,7 +45,7 @@ from .models import (
 )
 from .opengrep import OpenGrep
 from .policy import PolicyEngine
-from .rules import Ruleset, dump_rule, new_rule_facts, normalise_ext
+from .rules import Ruleset, dump_rule, new_rule_facts, normalise_ext, parse_single_rule
 from .sarif import annotate, load_findings
 from .source import iter_source_files
 from .suppressions import Ledger, LedgerEntryStatus, SuppressionOutcome, propose
@@ -114,6 +115,9 @@ class Harness:
     _sanitizers_done: bool = False
     write_sanitizers: bool = True  # False = check mode: validate OpenGrep renderings but write nothing
     _t0: float = field(default_factory=time.monotonic)
+    memory: ClosedTargets | None = None  # targets earlier runs closed (rules/closed-targets.yaml)
+    _digests: dict[str, str] = field(default_factory=dict)  # target -> evidence digest seen this run
+    _remembered: set[str] = field(default_factory=set)  # targets skipped because an earlier run closed them
 
     @property
     def snyk_cli(self) -> snyk_mod.SnykCode:
@@ -160,7 +164,7 @@ class Harness:
     async def evaluate(self, i: int) -> Evaluation:
         out = self._iter_dir(i)
         ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
-        effective = ruleset.materialise(self.cfg.work_dir / "effective")
+        effective = ruleset.materialise(self.cfg.work_dir / "effective", self.cfg.rule_path_excludes)
         sarif = await asyncio.to_thread(
             self.og.scan, [effective], self.target, out / "opengrep.sarif", self.cfg.exclude
         )
@@ -196,11 +200,13 @@ class Harness:
         if self.snyk is not None:
             match_snyk(self.candidates, self.snyk.findings, self.cfg.match_line_tolerance)
 
-        metrics = IterationMetrics.compute(i, records, self.candidates)
+        metrics = IterationMetrics.compute(i, records, self.candidates, self.cfg.logic_cwe_ids)
         self.event(
             "metrics",
             f"FP rate {metrics.fp_rate:.0%}, FN rate {metrics.fn_rate:.0%} "
-            f"({metrics.false_negatives} confirmed vulnerabilities not covered)",
+            f"({metrics.false_negatives} confirmed vulnerabilities not covered"
+            + (f"; {metrics.logic_flaws} authorization/logic flaws reported separately" if metrics.logic_flaws else "")
+            + ")",
             i,
         )
         _dump(out / "findings.json", [f.model_dump() | {"key": f.key} for f in findings])
@@ -308,7 +314,7 @@ class Harness:
         if self.snyk is None or self.candidates is None:
             return None
         view = [c.model_copy(update={"covered_by": c.covered_by_snyk}) for c in self.candidates]
-        return IterationMetrics.compute(i, list(self.snyk.triage.values()), view)
+        return IterationMetrics.compute(i, list(self.snyk.triage.values()), view, self.cfg.logic_cwe_ids)
 
     async def _rift_review(self) -> list[Candidate]:
         """RIFT defines the FN baseline; a separate LLM pass verifies every finding."""
@@ -373,21 +379,39 @@ class Harness:
         return cands
 
     # ---- improve --------------------------------------------------------------------
+    def _remembered_closed(self, key: str, evidence: str) -> bool:
+        """True when ``key`` is closed, here or by an earlier run on the same evidence."""
+        self._digests[key] = evidence
+        if key in self.closed:
+            return True
+        if self.memory is not None and self.memory.closed(key, evidence, date.today()) is not None:
+            self.closed.add(key)
+            self._remembered.add(key)
+            return True
+        return False
+
     def open_tune_targets(self, ev: Evaluation) -> dict[str, list[Finding]]:
         noisy: dict[str, list[Finding]] = defaultdict(list)
         for f in ev.findings:
             if ev.triage[f.key].classification == "fp":
                 noisy[f.rule_id].append(f)
         return {
-            rid: fs for rid, fs in sorted(noisy.items(), key=lambda kv: -len(kv[1])) if f"tune:{rid}" not in self.closed
+            rid: fs
+            for rid, fs in sorted(noisy.items(), key=lambda kv: -len(kv[1]))
+            if not self._remembered_closed(f"tune:{rid}", digest(f.fingerprint for f in fs))
         }
 
     def open_author_targets(self) -> dict[str, list[Candidate]]:
+        """Missed weakness classes, largest first, so the per-iteration cap goes where it closes most."""
         clusters: dict[str, list[Candidate]] = defaultdict(list)
         for c in self.candidates or []:
-            if c.confirmed and not c.covered_by:
-                clusters[family(c.verified.cwe if c.verified and c.verified.cwe else c.finding.cwe[0])].append(c)
-        return {k: v for k, v in clusters.items() if f"author:{k}" not in self.closed}
+            if c.confirmed and not c.covered_by and not c.is_logic_flaw(self.cfg.logic_cwe_ids):
+                clusters[family(c.cwe)].append(c)
+        return {
+            k: v
+            for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))
+            if not self._remembered_closed(f"author:{k}", digest(c.finding.key for c in v))
+        }
 
     def _attempt(self, key: str, reason: str) -> None:
         self.attempts[key].append(reason)
@@ -399,6 +423,13 @@ class Harness:
         validator = Validator(self.og, self.target, self.cfg.exclude, self.cfg.match_line_tolerance)
         tunes = list(self.open_tune_targets(ev).items())[: self.cfg.max_tunes_per_iteration]
         authors = list(self.open_author_targets().items())[: self.cfg.max_new_rules_per_iteration]
+        if self._remembered and ev.iteration == 0:
+            self.event(
+                "improve",
+                f"Skipping {len(self._remembered)} target(s) earlier runs closed on unchanged evidence "
+                f"({self.cfg.closed_targets_path.name}): {', '.join(sorted(self._remembered))}",
+                ev.iteration,
+            )
         self.event(
             "improve",
             f"Proposing changes: {len(tunes)} noisy rule(s) to tune, {len(authors)} missed class(es) to author",
@@ -621,6 +652,25 @@ class Harness:
             return True, []
         return False, [f"OpenGrep tune gate: {r}" for r in rec.decision.reasons]
 
+    async def _repair_yaml(self, rule_yaml: str, key: str, iteration: int) -> str:
+        """Give a proposal that fails to parse one syntax-only repair before validating it.
+
+        Unquoted flow mappings in patterns (``{ ..., secure: true }``) were the most common
+        single reason proposals died; the repair keeps a good rule from costing a whole
+        iteration. A repair that still fails to parse is discarded.
+        """
+        _, errors = parse_single_rule(rule_yaml)
+        if not errors or not errors[0].startswith("YAML parse error"):
+            return rule_yaml
+        try:
+            fixed = (await agents.repair_yaml(self.llm, rule_yaml, errors[0])).rule_yaml
+        except LLMRefusal:
+            return rule_yaml
+        if parse_single_rule(fixed)[0] is None:
+            return rule_yaml
+        self.event("improve", f"Repaired YAML syntax of the {key} proposal", iteration)
+        return fixed
+
     async def _tune_one(
         self, ev: Evaluation, ruleset: Ruleset, validator: Validator, rid: str, fps: list[Finding]
     ) -> int:
@@ -659,6 +709,7 @@ class Harness:
             rec.decision = Decision(allow=False, reasons=[f"proposer: not tunable - {prop.reasoning[:300]}"])
             return 0
 
+        prop.rule_yaml = await self._repair_yaml(prop.rule_yaml, key, ev.iteration)
         rule, report, new_hits = await asyncio.to_thread(
             validator.tune,
             rid,
@@ -704,7 +755,7 @@ class Harness:
             self.attempts.pop(key, None)
             log.info("accepted tuning for %s: removed %d FP", rid, len(report.fps_removed))
             return 1
-        self._attempt(key, "; ".join(rec.decision.reasons + verdict.concerns)[:800])
+        self._attempt(key, "; ".join(report.schema_errors[:2] + rec.decision.reasons + verdict.concerns)[:800])
         return 0
 
     async def _author_one(
@@ -735,6 +786,7 @@ class Harness:
             rec.decision = Decision(allow=False, reasons=[f"author: not feasible - {prop.feasibility_reasoning[:300]}"])
             return 0
 
+        prop.rule_yaml = await self._repair_yaml(prop.rule_yaml, key, ev.iteration)
         rule, report, on_target, others = await asyncio.to_thread(
             validator.new_rule, prop.rule_yaml, prop.test_code, prop.test_file_extension, misses
         )
@@ -782,7 +834,7 @@ class Harness:
             self.attempts.pop(key, None)
             log.info("accepted new rule %s for %s", rule["id"], cluster)
             return 1
-        self._attempt(key, "; ".join(rec.decision.reasons + verdict.concerns)[:800])
+        self._attempt(key, "; ".join(report.schema_errors[:2] + rec.decision.reasons + verdict.concerns)[:800])
         return 0
 
     async def _count_fp(self, hits: list[Finding], rule: dict[str, Any] | None) -> int:
@@ -847,6 +899,8 @@ class Harness:
         started = datetime.now(UTC).isoformat(timespec="seconds")
         self._t0 = time.monotonic()
         self.event("run", f"Run started: target {self.target.name}, up to {self.cfg.max_iterations} iteration(s)")
+        if self.cfg.remember_closed_targets and self.memory is None:
+            self.memory = ClosedTargets.load(self.cfg.closed_targets_path)
         evaluations: list[Evaluation] = []
         by_iteration: list[dict[str, Any]] = []
         accepted_last = 0
@@ -880,6 +934,7 @@ class Harness:
             self.event("policy", f"Stopped: Anthropic API account limit: {e}", level="warn")
             stop, stop_detail = "api_limit", str(e)
 
+        self._save_memory()
         outcomes: list[SuppressionOutcome] = []
         ledger_status: list[LedgerEntryStatus] = []
         if evaluations:
@@ -918,6 +973,84 @@ class Harness:
             coverage=self._coverage(),
         )
 
+    def _propose_snyk_ignores(
+        self,
+        ledger: Ledger,
+        routed: list[Finding],
+        triage: dict[str, TriageRecord],
+        pending: set[str],
+        evidence: str,
+    ) -> list[SuppressionOutcome]:
+        """Snyk Code FPs the suppression policy would accept become Snyk ignore proposals.
+
+        The decision then lives in Snyk (Consistent Ignores), so it applies in the UI, IDE
+        and PR checks too, not only in this harness's gate. Existing ledger entries keep
+        working; the policy runs against a scratch copy so nothing new lands in the ledger.
+        """
+        if self.snyk is None:
+            return []
+        scratch = Ledger(ledger.path, [e.model_copy(deep=True) for e in ledger.entries.values()])
+        outs = propose(
+            scratch,
+            self.policy,
+            routed,
+            triage,
+            self.proposals,
+            self.cfg.max_attempts_per_target,
+            date.today(),
+            evidence=evidence,
+            sanitizer_pending=pending,
+        )
+        by_key = {f.key: f for f in routed}
+        props: list[snyk_mod.IgnoreProposal] = []
+        for o in outs:
+            f = by_key.get(o.finding_key)
+            if o.outcome not in ("auto", "human") or f is None or not f.external_id:
+                continue
+            t = triage[f.key]
+            props.append(
+                snyk_mod.IgnoreProposal(
+                    finding_id=f.external_id,
+                    rule_id=f.rule_id.removeprefix(snyk_mod.PREFIX),
+                    path=f.path,
+                    line=f.start_line,
+                    reason=" ".join(t.rationale.split())[:500],
+                    fp_reason=t.fp_reason,
+                    confidence=t.confidence,
+                    proposed_at=date.today().isoformat(),
+                    evidence=evidence,
+                )
+            )
+            o.outcome = "snyk_ignore"
+            o.entry_id = f.external_id
+        ignored = {f.external_id for f in self.snyk.ignored if f.external_id}
+        if snyk_mod.save_ignore_proposals(self.cfg.snyk_ignores_path, props, ignored):
+            self.event("ledger", f"Snyk Code: {len(props)} false positive(s) proposed as Snyk ignores")
+        return [o for o in outs if o.outcome != "existing"]
+
+    def _save_memory(self) -> None:
+        """Record targets this run closed, with the evidence they were closed on."""
+        if self.memory is None:
+            return
+        today = date.today()
+        for key in sorted(self.closed - self._remembered):
+            if not key.startswith(("tune:", "author:")) or key not in self._digests:
+                continue
+            kind, target = key.split(":", 1)
+            rec = next(
+                (p for p in reversed(self.proposals) if p.target == target and (p.kind == "tune") == (kind == "tune")),
+                None,
+            )
+            reasons = (rec.decision.reasons if rec and rec.decision else []) or self.attempts.get(key, [])
+            self.memory.record(
+                key, self._digests[key], "; ".join(reasons) or "closed", today, self.cfg.closed_target_ttl_days
+            )
+        self.memory.prune(today)
+        if self.memory.save():
+            self.event(
+                "run", f"Updated {self.cfg.closed_targets_path.name}: {len(self.memory.entries)} closed target(s)"
+            )
+
     def _sca_suppressed(self) -> list[str]:
         if self.sca is None or not self.sca.findings:
             return []
@@ -940,22 +1073,31 @@ class Harness:
 
     def update_ledger(self, last: Evaluation, run_id: str) -> tuple[list[SuppressionOutcome], list[LedgerEntryStatus]]:
         ledger = Ledger.load(self.cfg.suppressions_path)
-        findings = list(last.findings) + (self.snyk.findings if self.snyk else [])
+        snyk_findings = self.snyk.findings if self.snyk else []
+        findings = list(last.findings) + snyk_findings
         triage = dict(last.triage) | (self.snyk.triage if self.snyk else {})
         pending = {fp for s in self.sanitizers if s.accepted for fp in s.clears}
+        # Snyk findings with a Snyk finding id become ignore proposals; ones without (older
+        # CLI output) stay on the ledger path.
+        routed = [f for f in snyk_findings if f.external_id] if self.cfg.snyk_fps_to_ignores else []
+        routed_keys = {f.key for f in routed}
+        ledger_findings = [f for f in findings if f.key not in routed_keys]
         outcomes: list[SuppressionOutcome] = []
         if self.cfg.propose_suppressions:
+            evidence = f"run {run_id}, triage {self.cfg.model}"
             outcomes = propose(
                 ledger,
                 self.policy,
-                findings,
+                ledger_findings,
                 triage,
                 self.proposals,
                 self.cfg.max_attempts_per_target,
                 date.today(),
-                evidence=f"run {run_id}, triage {self.cfg.model}",
+                evidence=evidence,
                 sanitizer_pending=pending,
             )
+            if routed:
+                outcomes += self._propose_snyk_ignores(ledger, routed, triage, pending, evidence)
         if any(sp.scanner == "snyk-code" for sp in self.sanitizers) and (
             self.cfg.sanitizers_path.exists()
             or any(sp.accepted and sp.scanner == "snyk-code" for sp in self.sanitizers)
@@ -968,12 +1110,16 @@ class Harness:
         ledger.touch(findings)
         if ledger.entries or outcomes:
             ledger.save()
-        by = {o: sum(1 for x in outcomes if x.outcome == o) for o in ("auto", "human", "defer", "rule_review", "deny")}
+        by = {
+            o: sum(1 for x in outcomes if x.outcome == o)
+            for o in ("auto", "human", "defer", "rule_review", "deny", "snyk_ignore")
+        }
         if outcomes:
             self.event(
                 "ledger",
                 f"Suppression candidates: {by['auto']} auto-approved, {by['human']} awaiting a named approver, "
-                f"{by['defer']} deferred to tuning, {by['rule_review']} sent to rule-tier review, {by['deny']} denied",
+                f"{by['defer']} deferred to tuning, {by['rule_review']} sent to rule-tier review, {by['deny']} denied, "
+                f"{by['snyk_ignore']} proposed as Snyk ignores",
                 last.iteration,
             )
         return outcomes, ledger.health(findings, date.today())

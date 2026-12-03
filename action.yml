@@ -14,7 +14,18 @@ inputs:
     description: >-
       tune = the scheduled LLM loop (needs anthropic-api-key). gate = the deterministic PR check:
       scanners + tuned/custom rules + approved ledger, OPA pass/fail, no model calls.
+      dismiss-alerts = after uploading the gate SARIF, dismiss the code-scanning alerts the
+      ledger suppresses and reopen ones it no longer does (needs security-events: write).
     default: tune
+  sarif:
+    description: Gate SARIF to reconcile with code scanning (dismiss-alerts mode).
+    default: ""
+  sarif-category:
+    description: Upload category whose alerts are reconciled (dismiss-alerts mode).
+    default: ""
+  github-token:
+    description: Token for the code-scanning API (dismiss-alerts mode).
+    default: ${{ github.token }}
   scanners:
     description: >-
       Space-separated extra scanners: "snyk-code" (SAST) and/or "snyk-sca" (Snyk Open Source,
@@ -95,6 +106,7 @@ runs:
   using: composite
   steps:
     - name: Install pinned OpenGrep and OPA (and the Snyk CLI when a Snyk scanner is requested)
+      if: inputs.mode != 'dismiss-alerts'
       shell: bash
       run: "${GITHUB_ACTION_PATH}/scripts/install-tools.sh"
       env:
@@ -108,9 +120,12 @@ runs:
         cache-dependency-glob: ${{ github.action_path }}/uv.lock
 
     - name: Restore LLM response cache
+      if: inputs.mode == 'tune'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ github.action_path }}/.ouroborosast/cache
+        # Outside the action directory: that path includes the pinned commit, and actions/cache
+        # versions entries by path, so every pin bump would otherwise start from an empty cache.
+        path: ${{ runner.temp }}/ouroborosast-llm-cache
         key: ouroborosast-llm-${{ inputs.model }}-${{ inputs.judge-model }}-${{ github.run_id }}
         restore-keys: ouroborosast-llm-${{ inputs.model }}-${{ inputs.judge-model }}-
 
@@ -124,12 +139,17 @@ runs:
         OUROBOROSAST_JUDGE_MODEL: ${{ inputs.judge-model }}
         OUROBOROSAST_MAX_ITERATIONS: ${{ inputs.max-iterations }}
         OUROBOROSAST_MAX_COST_USD: ${{ inputs.max-cost-usd }}
+        OUROBOROSAST_LLM_CACHE_DIR: ${{ runner.temp }}/ouroborosast-llm-cache
         OUROBOROSAST_FP_RATE_MAX: ${{ inputs.fp-rate-max }}
         OUROBOROSAST_FN_RATE_MAX: ${{ inputs.fn-rate-max }}
         TARGET: ${{ github.workspace }}/${{ inputs.target }}
         RULES_DIR_INPUT: ${{ inputs.rules-dir }}
         CONFIG_INPUT: ${{ inputs.config }}
         MODE: ${{ inputs.mode }}
+        SARIF_INPUT: ${{ inputs.sarif }}
+        SARIF_CATEGORY: ${{ inputs.sarif-category }}
+        # Only the dismiss-alerts step sees the token; tune and gate never need it.
+        GITHUB_TOKEN: ${{ inputs.mode == 'dismiss-alerts' && inputs.github-token || '' }}
         SCANNERS: ${{ inputs.scanners }}
         FAIL_FLAG: ${{ inputs.fail-on-unconverged == 'true' && '--fail-on-unconverged' || '--no-fail-on-unconverged' }}
       run: |
@@ -147,6 +167,12 @@ runs:
         scanner_args=()
         for s in ${SCANNERS}; do scanner_args+=(--scanner "${s}"); done
         rc=0
+        if [[ "${MODE}" == "dismiss-alerts" ]]; then
+          if [[ -z "${SARIF_INPUT}" ]]; then echo "dismiss-alerts mode needs sarif" >&2; exit 2; fi
+          cat_args=()
+          if [[ -n "${SARIF_CATEGORY}" ]]; then cat_args=(--category "${SARIF_CATEGORY}"); fi
+          exec uv run --frozen --no-dev ouroborosast dismiss-alerts --sarif "${SARIF_INPUT}" ${cat_args[@]+"${cat_args[@]}"}
+        fi
         if [[ "${MODE}" == "gate" ]]; then
           uv run --frozen --no-dev ouroborosast gate --target "${TARGET}" ${scanner_args[@]+"${scanner_args[@]}"} || rc=$?
           emit sarif-snyk-code "${out}/gate/snyk-gated.sarif"

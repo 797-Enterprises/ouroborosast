@@ -125,6 +125,7 @@ def load(
                 severity=_LEVEL.get(str(res.get("level", "warning")), "WARNING"),
                 cwe=[str(c).upper() for c in (rule.get("properties") or {}).get("cwe", [])],
                 flow=flow_steps(res),
+                external_id=str((res.get("fingerprints") or {}).get("snyk/asset/finding/v1", "")),
             )
             if res.get("suppressions"):
                 why = str((res["suppressions"][0] or {}).get("justification", "")) or "ignored in Snyk"
@@ -284,6 +285,52 @@ def save_proposals(path: Path, proposals: list[SanitizerProposal]) -> None:
         "# impact test, then publish and assign. Published extensions cannot change their signature.\n"
     )
     path.write_text(header + yaml.safe_dump({"sanitizers": list(existing.values())}, sort_keys=False, width=100))
+
+
+class IgnoreProposal(BaseModel):
+    """A Snyk Code false positive the harness proposes to ignore in Snyk. Never applied here."""
+
+    finding_id: str  # snyk/asset/finding/v1
+    rule_id: str
+    path: str
+    line: int
+    ignore_type: str = "not-vulnerable"
+    reason: str
+    fp_reason: str | None = None
+    confidence: float = 0.0
+    proposed_at: str
+    evidence: str = ""
+
+
+IGNORES_HEADER = (
+    "# Proposed Snyk Code ignores, managed by ouroborosast. Nothing here is applied automatically.\n"
+    "# Review each, then ignore it in Snyk (the finding > Ignore > Not vulnerable), or create a\n"
+    "# Consistent Ignore through the Policies API: POST /rest/orgs/{org_id}/policies with\n"
+    "# action_type: ignore, action.data {ignore_type, reason} and one condition\n"
+    "# {field: snyk/asset/finding/v1, operator: includes, value: <finding_id>}.\n"
+    "# Entries drop out once the finding shows as ignored in Snyk.\n"
+)
+
+
+def save_ignore_proposals(path: Path, proposals: list[IgnoreProposal], ignored_ids: set[str]) -> bool:
+    """Merge ``proposals`` into the file, dropping entries Snyk now reports as ignored. Returns whether it wrote."""
+    existing: dict[str, dict[str, Any]] = {}
+    if path.is_file():
+        for p in (yaml.safe_load(path.read_text()) or {}).get("ignores", []) or []:
+            existing[p["finding_id"]] = p
+    before = dict(existing)
+    for p in proposals:
+        existing.setdefault(p.finding_id, p.model_dump(mode="json"))
+    for fid in ignored_ids:
+        existing.pop(fid, None)
+    if existing == before and path.is_file():
+        return False
+    if not existing and not path.is_file():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = sorted(existing.values(), key=lambda e: (e["path"], e["line"]))
+    path.write_text(IGNORES_HEADER + yaml.safe_dump({"ignores": body}, sort_keys=False, width=100))
+    return True
 
 
 def annotate(sarif_path: Path, out_path: Path, findings: list[Finding], triage: dict[str, TriageRecord]) -> None:

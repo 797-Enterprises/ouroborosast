@@ -22,6 +22,7 @@ from ouroborosast.models import (
     ScanFindingOutput,
     ScanOutput,
     TriageOutput,
+    YamlRepairOutput,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -55,6 +56,7 @@ class FakeLLM:
     tune: RuleTuneOutput | None = None
     author: RuleAuthorOutput | None = None
     sanitizer: SanitizerOutput | None = None
+    repair: str | None = None  # rule_yaml returned by the YAML repair task
     judge: Callable[[str], JudgeOutput] = field(
         default=lambda _u: JudgeOutput(
             decision="approve",
@@ -147,6 +149,8 @@ class FakeLLM:
             out = CweClassOutput(cwe="CWE-78" if "command" in user.lower() else "CWE-79", rationale="by title")
         elif schema is SanitizerOutput:
             out = self.sanitizer or SanitizerOutput(feasible=False, reasoning="no fixture")
+        elif schema is YamlRepairOutput:
+            out = YamlRepairOutput(rule_yaml=self.repair or "")
         elif schema is JudgeOutput:
             out = self.judge(user)
         else:  # pragma: no cover

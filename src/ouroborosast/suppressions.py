@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 Status = Literal["active", "proposed"]
 Health = Literal["applied", "proposed", "expired", "stale", "unused"]
-Outcome = Literal["auto", "human", "defer", "rule_review", "deny", "existing"]
+Outcome = Literal["auto", "human", "defer", "rule_review", "deny", "existing", "snyk_ignore"]
 
 HEADER = (
     "# Suppression ledger, managed by ouroborosast. Review changes like any rule change.\n"

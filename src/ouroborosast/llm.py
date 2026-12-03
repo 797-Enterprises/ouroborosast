@@ -221,7 +221,7 @@ class AnthropicLLM:
         self._sem = asyncio.Semaphore(cfg.concurrency)
         self._usage = Usage()
         self._limit: str | None = None  # set once the API reports an account limit; later calls fail fast
-        self.cache_dir = cfg.cache_dir / "llm"
+        self.cache_dir = cfg.llm_cache
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -298,7 +298,15 @@ class AnthropicLLM:
 
 # Rough output-token allowance per call (visible output + adaptive thinking). Used only
 # for dry-run cost estimates; real runs bill from response.usage.
-_DRY_RUN_OUTPUT_TOKENS = {"triage": 1500, "verify": 1500, "scan": 2500, "tune": 4000, "author": 4000, "judge": 2500}
+_DRY_RUN_OUTPUT_TOKENS = {
+    "triage": 1500,
+    "verify": 1500,
+    "scan": 2500,
+    "tune": 4000,
+    "author": 4000,
+    "judge": 2500,
+    "repair": 1500,
+}
 
 
 class DryRunLLM:
@@ -371,7 +379,7 @@ class ClaudeCodeLLM:
         self._usage = Usage(
             cost_basis="Claude Code CLI total_cost_usd (list-price equivalent; quota on a subscription)"
         )
-        self.cache_dir = cfg.cache_dir / "llm"
+        self.cache_dir = cfg.llm_cache
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._cwd = Path(tempfile.mkdtemp(prefix="ouroborosast-claude-"))
 

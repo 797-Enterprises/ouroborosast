@@ -76,11 +76,20 @@ class HarnessConfig(BaseSettings):
     max_iterations: int = Field(3, ge=0, le=20)
     max_attempts_per_target: int = Field(2, ge=1, description="Tuning/authoring retries per rule or FN.")
     max_new_rules_per_iteration: int = Field(5, ge=0)
+    remember_closed_targets: bool = Field(
+        True, description="Skip tuning/authoring targets an earlier run closed, while their evidence is unchanged."
+    )
+    closed_target_ttl_days: int = Field(60, ge=1, description="How long a closed target stays closed.")
     max_tunes_per_iteration: int = Field(10, ge=0)
     propose_suppressions: bool = Field(
         True, description="At the end of a run, offer remaining FPs to the suppression ledger (policy decides)."
     )
     suppressions_file: Path | None = Field(None, description="Ledger path; defaults to <rules_dir>/suppressions.yaml.")
+    snyk_fps_to_ignores: bool = Field(
+        True,
+        description="Propose Snyk Code false positives as Snyk ignores (rules/snyk-ignores.yaml) instead of ledger "
+        "entries, so the decision lives in Snyk and applies in the UI, IDE and PR checks too.",
+    )
     fp_rate_max: float | None = Field(None, ge=0, le=1, description="Override policy threshold.")
     fn_rate_max: float | None = Field(None, ge=0, le=1, description="Override policy threshold.")
 
@@ -121,6 +130,11 @@ class HarnessConfig(BaseSettings):
     rules_dir: Path = Path("rules")
     policy_dir: Path = Path("policy")
     work_dir: Path = Path(".ouroborosast")
+    llm_cache_dir: Path | None = Field(
+        None,
+        description="LLM response cache location (default <work_dir>/cache/llm). CI sets a path that does not "
+        "change with the action version, so a pin bump keeps the cache.",
+    )
     baseline: BaselineRules = Field(default_factory=BaselineRules)
     export_dir_name: str = Field(
         "ouroborosast-results",
@@ -134,7 +148,25 @@ class HarnessConfig(BaseSettings):
         description="Baseline rule categories to load (metadata.category). Empty list loads everything.",
     )
 
+    logic_flaw_cwes: list[str] = Field(
+        default_factory=lambda: [
+            "CWE-284", "CWE-285", "CWE-306", "CWE-425", "CWE-566", "CWE-602", "CWE-639", "CWE-862", "CWE-863",
+        ],
+        description="Authorization/logic weaknesses no pattern rule can express. Confirmed misses with these CWEs "
+        "are reported as logic flaws, not false negatives, and never become rule-authoring targets.",
+    )  # fmt: skip
+
+    @property
+    def logic_cwe_ids(self) -> frozenset[int]:
+        return frozenset(int(c.upper().removeprefix("CWE-")) for c in self.logic_flaw_cwes)
+
     # --- Scope -----------------------------------------------------------------------
+    rule_path_excludes: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Rule (qualified or bare id) -> OpenGrep path patterns it skips, e.g. seed data or "
+        "startup code a rule misreads. Applied when the ruleset is written, so it survives "
+        "regenerated overrides and is never something the tuner proposes.",
+    )
     exclude: list[str] = Field(
         # The export folder is always excluded so the harness never scans (or uploads) its own reports.
         default_factory=lambda: ["node_modules", ".git", "dist", "build", "vendor", "*.min.js", "ouroborosast-results"]
@@ -183,12 +215,25 @@ class HarnessConfig(BaseSettings):
         return self.suppressions_file or self.rules_dir / "suppressions.yaml"
 
     @property
+    def snyk_ignores_path(self) -> Path:
+        return self.rules_dir / "snyk-ignores.yaml"
+
+    @property
+    def closed_targets_path(self) -> Path:
+        return self.rules_dir / "closed-targets.yaml"
+
+    @property
     def sanitizers_path(self) -> Path:
         return self.rules_dir / "snyk-sanitizers.yaml"
 
     @property
     def cache_dir(self) -> Path:
         return self.work_dir / "cache"
+
+    @property
+    def llm_cache(self) -> Path:
+        """Content-addressed LLM response cache. ``llm_cache_dir`` moves it out of ``work_dir``."""
+        return self.llm_cache_dir or self.cache_dir / "llm"
 
     @property
     def out_dir(self) -> Path:

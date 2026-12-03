@@ -85,6 +85,12 @@ def render_markdown(result: LoopResult) -> str:
                 f"| {m.iteration} | {m.opengrep_findings} | {m.true_positives} | {m.false_positives} | "
                 f"{m.review} | {m.llm_confirmed} | {m.false_negatives} | {_pct(m.fp_rate)} | {_pct(m.fn_rate)} |"
             )
+    if evs and evs[-1].metrics.logic_flaws:
+        lines += [
+            "",
+            f"{evs[-1].metrics.logic_flaws} confirmed authorization/logic flaw(s) (IDOR, missing access checks) "
+            "are left out of the FN rate: no pattern rule can express them. They are in `candidates.json`.",
+        ]
     accepted = [p for p in result.proposals if p.accepted]
     rejected = [p for p in result.proposals if not p.accepted]
     lines += ["", f"### Rule changes accepted ({len(accepted)})", ""]
@@ -120,18 +126,26 @@ def render_markdown(result: LoopResult) -> str:
             ("human", "awaiting a named approver"),
             ("defer", "deferred to tuning"),
             ("rule_review", "sent to rule-tier review"),
+            ("snyk_ignore", "proposed as Snyk Code ignores (`snyk-ignores.yaml`)"),
         ):
             hits = [o for o in outs if o.outcome == kind]
             if hits:
                 lines.append(f"- **{label}** ({len(hits)}): " + ", ".join(f"`{o.location}`" for o in hits[:10]))
         lines.append("")
         lines.append("Approve proposed entries with `ouroborosast suppressions approve <id> --by <name>`.")
-    fns = [c for c in result.candidates if c.confirmed and not c.covered_by]
+    logic_ids = {int(str(c).upper().removeprefix("CWE-")) for c in (result.settings.get("logic_flaw_cwes") or [])}
+    missed = [c for c in result.candidates if c.confirmed and not c.covered_by]
+    fns = [c for c in missed if not c.is_logic_flaw(logic_ids)]
     lines += ["", f"### Remaining false negatives ({len(fns)})", ""]
     for c in fns:
-        lines.append(f"- `{c.finding.location}` {', '.join(c.finding.cwe)}: {c.title}")
+        lines.append(f"- `{c.finding.location}` {c.cwe}: {c.title}")
     if not fns:
         lines.append("_None._")
+    logic = [c for c in missed if c.is_logic_flaw(logic_ids)]
+    if logic:
+        lines += ["", f"### Authorization/logic flaws, not rule-addressable ({len(logic)})", ""]
+        for c in logic:
+            lines.append(f"- `{c.finding.location}` {c.cwe}: {c.title}")
     u = result.usage
     lines += [
         "",

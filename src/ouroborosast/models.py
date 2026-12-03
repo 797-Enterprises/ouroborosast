@@ -12,6 +12,8 @@ Two families live here:
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Collection
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -46,6 +48,7 @@ class Finding(BaseModel):
     source: Literal["opengrep", "llm"] = "opengrep"
     fingerprint: str = ""  # suppression identity; see sarif.fingerprint()
     flow: list[str] = Field(default_factory=list)  # taint flow steps "path:line" (Snyk Code)
+    external_id: str = ""  # scanner's own finding id (Snyk Code: snyk/asset/finding/v1)
 
     @property
     def key(self) -> str:
@@ -102,6 +105,17 @@ class Candidate(BaseModel):
     def confirmed(self) -> bool:
         return self.verified is not None and self.verified.classification == "tp"
 
+    @property
+    def cwe(self) -> str:
+        """Verification's CWE when it gave one, else the reviewer's."""
+        if self.verified is not None and self.verified.cwe:
+            return self.verified.cwe
+        return self.finding.cwe[0] if self.finding.cwe else ""
+
+    def is_logic_flaw(self, logic_cwes: Collection[int]) -> bool:
+        m = re.search(r"CWE-(\d+)", self.cwe, re.IGNORECASE)
+        return m is not None and int(m.group(1)) in logic_cwes
+
 
 class IterationMetrics(BaseModel):
     iteration: int
@@ -116,18 +130,30 @@ class IterationMetrics(BaseModel):
     precision: float
     recall: float
     suppressed: int = 0  # FPs covered by an approved ledger entry (still counted in false_positives)
+    logic_flaws: int = 0  # confirmed, uncovered authorization/logic flaws: reported, kept out of fn_rate
     fp_rate_effective: float = 0.0  # FP share of what a developer sees after suppressions
     rules_tuned: int = 0
     rules_added: int = 0
     proposals_rejected: int = 0
 
     @classmethod
-    def compute(cls, iteration: int, triage: list[TriageRecord], candidates: list[Candidate]) -> IterationMetrics:
+    def compute(
+        cls,
+        iteration: int,
+        triage: list[TriageRecord],
+        candidates: list[Candidate],
+        logic_cwes: Collection[int] = (),
+    ) -> IterationMetrics:
         tp = sum(1 for t in triage if t.classification == "tp")
         fp = sum(1 for t in triage if t.classification == "fp")
         review = sum(1 for t in triage if t.classification == "review")
         confirmed = [c for c in candidates if c.confirmed]
-        fn = sum(1 for c in confirmed if not c.covered_by)
+        missed = [c for c in confirmed if not c.covered_by]
+        # Authorization and business-logic flaws (IDOR, missing auth checks) need knowledge of
+        # who may access what; no pattern rule expresses that. They stay visible as
+        # logic_flaws but do not count as rule false negatives.
+        logic = sum(1 for c in missed if c.is_logic_flaw(logic_cwes))
+        fn = len(missed) - logic
         # "review" findings are kept as positives: unresolved means we don't get to
         # count them as noise. They are counted against neither rate.
         positives = tp + fp
@@ -151,6 +177,7 @@ class IterationMetrics(BaseModel):
             recall=round(1 - fn_rate, 4),
             suppressed=suppressed,
             fp_rate_effective=round(fp_eff, 4),
+            logic_flaws=logic,
         )
 
 
@@ -278,6 +305,10 @@ class RuleAuthorOutput(BaseModel):
     test_code: str = Field("", description="Test file with `ruleid:` and `ok:` annotation comments.")
     test_file_extension: str = Field(".js")
     summary: str = ""
+
+
+class YamlRepairOutput(BaseModel):
+    rule_yaml: str = Field(description="The corrected YAML document: `rules:` with exactly one rule.")
 
 
 class CweClassOutput(BaseModel):

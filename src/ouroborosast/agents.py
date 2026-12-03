@@ -33,6 +33,7 @@ from .models import (
     TriageOutput,
     TriageRecord,
     ValidationReport,
+    YamlRepairOutput,
 )
 from .rules import dump_rule
 from .source import excerpt, numbered, read_lines, untrusted
@@ -274,6 +275,14 @@ async def author(
         parts.append("Earlier proposals for this class were rejected:\n" + "\n".join(f"- {h}" for h in history))
     return await llm.structured(
         role="worker", task="author", system=prompts.AUTHOR, user="\n\n".join(parts), schema=RuleAuthorOutput
+    )
+
+
+async def repair_yaml(llm: LLM, rule_yaml: str, error: str) -> YamlRepairOutput:
+    """One syntax-only repair of a rule document that failed to parse."""
+    user = f"Parser error:\n{error}\n\n" + untrusted("rule.yaml", rule_yaml)
+    return await llm.structured(
+        role="worker", task="repair", system=prompts.REPAIR_YAML, user=user, schema=YamlRepairOutput, effort="low"
     )
 
 

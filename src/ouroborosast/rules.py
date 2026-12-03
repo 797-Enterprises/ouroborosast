@@ -14,13 +14,14 @@ whole-rule diff against its origin.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import re
 import shutil
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -150,11 +151,13 @@ class Ruleset:
         return self.entries.get(qid)
 
     # ---- materialise -------------------------------------------------------------
-    def materialise(self, dest: Path) -> Path:
+    def materialise(self, dest: Path, path_excludes: Mapping[str, Sequence[str]] | None = None) -> Path:
         """Write the effective ruleset to ``dest``, one rule per file.
 
         Baseline/override rules go into ``<dest>/<qid dirs>/`` so OpenGrep's path-derived
-        ``check_id`` ends with the qid and maps back unambiguously.
+        ``check_id`` ends with the qid and maps back unambiguously. ``path_excludes`` (qid or
+        bare rule id -> OpenGrep path patterns) adds human-configured ``paths.exclude`` to the
+        written copy only: the rule the tuner sees and edits stays as it was.
         """
         if dest.exists():
             shutil.rmtree(dest)
@@ -163,7 +166,13 @@ class Ruleset:
             parents = ["custom"] if e.origin == "custom" else qid.split(".")[: -len(e.id.split("."))]
             d = dest.joinpath(*parents)
             d.mkdir(parents=True, exist_ok=True)
-            (d / f"{_safe(e.id)}.yaml").write_text(dump_rule(e.rule))
+            rule = e.rule
+            extra = list((path_excludes or {}).get(qid) or (path_excludes or {}).get(e.id) or [])
+            if extra:
+                rule = copy.deepcopy(e.rule)
+                paths = rule.setdefault("paths", {})
+                paths["exclude"] = [*(paths.get("exclude") or []), *extra]
+            (d / f"{_safe(e.id)}.yaml").write_text(dump_rule(rule))
         return dest
 
     # ---- persistence -------------------------------------------------------------

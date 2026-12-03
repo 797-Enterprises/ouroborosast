@@ -647,3 +647,127 @@ def test_snyk_sanitizer_rule_keys_are_normalised(tmp_path: Path) -> None:
     assert res.rule_keys_match and out.rule_keys == ["XSS"]
     out.rule_keys = ["javascript/Sqli"]
     assert not check(tmp_path, out, [f], []).rule_keys_match  # still no broader than the findings
+
+
+# ---- logic flaws, closed targets, Snyk ignores, code scanning ----------------------
+
+
+def test_logic_flaws_are_not_counted_as_false_negatives() -> None:
+    confirmed = TriageRecord(finding_key="c", verdict="true_positive", confidence=1, rationale="", classification="tp")
+    cands = [
+        Candidate(finding=_f("a.js", 1, "CWE-639", "llm"), title="", description="", confidence=1, verified=confirmed),
+        Candidate(finding=_f("a.js", 2, "CWE-78", "llm"), title="", description="", confidence=1, verified=confirmed),
+    ]
+    tp = [TriageRecord(finding_key="t", verdict="true_positive", confidence=1, rationale="", classification="tp")]
+    m = IterationMetrics.compute(0, tp, cands, logic_cwes={639})
+    assert (m.false_negatives, m.logic_flaws) == (1, 1)
+    assert IterationMetrics.compute(0, tp, cands).false_negatives == 2
+
+
+def test_closed_targets_reopen_on_new_evidence_or_expiry(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from ouroborosast.closed_targets import ClosedTargets, digest
+
+    path = tmp_path / "closed-targets.yaml"
+    today = date(2026, 12, 1)
+    ct = ClosedTargets.load(path)
+    ev = digest(["b", "a"])
+    assert ev == digest(["a", "b"])
+    ct.record("tune:r1", ev, "not tunable:   needs\ntype info", today, ttl_days=30)
+    assert ct.save() and not ct.save()  # second save: nothing changed
+    ct = ClosedTargets.load(path)
+    assert ct.closed("tune:r1", ev, today) is not None
+    assert ct.entries["tune:r1"].reason == "not tunable: needs type info"
+    assert ct.closed("tune:r1", digest(["a", "b", "c"]), today) is None
+    assert ct.closed("tune:r1", ev, today + timedelta(days=31)) is None
+    ct.prune(today + timedelta(days=31))
+    assert ct.save() and "tune:r1" not in ClosedTargets.load(path).entries
+
+
+def test_snyk_ignore_proposals_merge_and_drop_ignored(tmp_path: Path) -> None:
+    import yaml
+
+    from ouroborosast.snyk import IgnoreProposal, save_ignore_proposals
+
+    def prop(fid: str, line: int) -> IgnoreProposal:
+        return IgnoreProposal(
+            finding_id=fid, rule_id="javascript/XSS", path="app.js", line=line, reason="escaped",
+            fp_reason="sanitized_or_encoded", confidence=0.9, proposed_at="2026-12-01", evidence="run 1",
+        )  # fmt: skip
+
+    path = tmp_path / "snyk-ignores.yaml"
+    assert not save_ignore_proposals(path, [], set())  # nothing to write, no empty file
+    assert save_ignore_proposals(path, [prop("b", 9), prop("a", 3)], set())
+    assert not save_ignore_proposals(path, [prop("a", 3)], set())
+    assert path.read_text().startswith("#")
+    assert [e["finding_id"] for e in yaml.safe_load(path.read_text())["ignores"]] == ["a", "b"]
+    assert save_ignore_proposals(path, [], {"a"})  # now ignored in Snyk: drop it
+    assert [e["finding_id"] for e in yaml.safe_load(path.read_text())["ignores"]] == ["b"]
+
+
+class _FakeAlerts:
+    def __init__(self, alerts: list[dict[str, Any]]) -> None:
+        self.data = alerts
+        self.patches: list[tuple[int, dict[str, Any]]] = []
+
+    def alerts(self, state: str, ref: str | None, tool: str | None) -> Any:
+        return iter([a for a in self.data if a["state"] == state])
+
+    def update(self, number: int, body: dict[str, Any]) -> None:
+        self.patches.append((number, body))
+
+
+def _alert(n: int, state: str, line: int, category: str = "ouroborosast-opengrep", note: str = "") -> dict[str, Any]:
+    return {
+        "number": n, "state": state, "rule": {"id": "javascript.xss.r1"}, "dismissed_comment": note,
+        "most_recent_instance": {"category": category, "location": {"path": "app.js", "start_line": line}},
+    }  # fmt: skip
+
+
+def test_dismiss_alerts_follows_the_ledger(tmp_path: Path) -> None:
+    from ouroborosast.code_scanning import MARK, comment, sync
+
+    doc = json.loads(json.dumps(SARIF))
+    res = doc["runs"][0]["results"][0]
+    res["ruleId"] = "javascript.xss.r1"
+    res["suppressions"] = [{"kind": "external", "status": "accepted", "justification": "sup-1: " + "x" * 600}]
+    unsup = json.loads(json.dumps(res))
+    del unsup["suppressions"]
+    unsup["locations"][0]["physicalLocation"]["region"]["startLine"] = 7
+    doc["runs"][0]["results"].append(unsup)
+    sarif = tmp_path / "gated.sarif"
+    sarif.write_text(json.dumps(doc))
+
+    api = _FakeAlerts([
+        _alert(1, "open", 3),                       # suppressed: dismiss
+        _alert(2, "open", 3, category="other"),     # another upload: leave
+        _alert(3, "dismissed", 7, note=f"{MARK} ledger: sup-9"),  # ours, no longer suppressed: reopen
+        _alert(4, "dismissed", 7, note="won't fix"),  # dismissed by a person: leave
+    ])  # fmt: skip
+    out = sync(api, sarif, "refs/heads/master", category="ouroborosast-opengrep")  # type: ignore[arg-type]
+    assert (out.dismissed, out.reopened) == ([1], [3])
+    [(n, body), (m, reopen)] = api.patches
+    assert n == 1 and body["dismissed_reason"] == "false positive"
+    assert len(body["dismissed_comment"]) <= 280 and body["dismissed_comment"].startswith(MARK)
+    assert (m, reopen) == (3, {"state": "open"})
+    assert len(comment("y" * 1000)) == 280
+
+    api = _FakeAlerts([_alert(1, "open", 3)])
+    assert sync(api, sarif, None, dry_run=True).dismissed == [1] and not api.patches  # type: ignore[arg-type]
+
+
+def test_rule_path_excludes_apply_to_the_written_copy_only(tmp_path: Path) -> None:
+    import yaml
+
+    rules = tmp_path / "rules" / "custom"
+    rules.mkdir(parents=True)
+    (rules / "r.yaml").write_text(
+        "rules:\n- id: ev\n  languages: [javascript]\n  severity: ERROR\n  message: m\n"
+        "  pattern: eval($X)\n  paths:\n    exclude: [vendor/]\n"
+    )
+    rs = Ruleset.load(tmp_path / "rules")
+    out = rs.materialise(tmp_path / "eff", {"ev": ["data/", "lib/startup/"]})
+    [written] = yaml.safe_load((out / "custom" / "ev.yaml").read_text())["rules"]
+    assert written["paths"]["exclude"] == ["vendor/", "data/", "lib/startup/"]
+    assert rs.get("ev").rule["paths"]["exclude"] == ["vendor/"]  # type: ignore[union-attr]

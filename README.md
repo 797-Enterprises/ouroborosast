@@ -107,12 +107,22 @@ Outputs go to `.ouroborosast/out/`:
 |---|---|
 | `report.html` | A self-contained page showing what happened: a timestamped timeline, the FP/FN rate chart, each accepted and rejected proposal (rule diff, validation checks, judge verdict, OPA reasons), triage per iteration, and the independent LLM review. No external assets; all repo and model content is escaped |
 | `report.md` / `report.json` | Per-iteration metrics, accepted and rejected proposals with reasons, remaining false negatives, token spend |
-| `triaged.sarif` | The final scan with verdicts in `properties.ouroborosast`. FPs carry SARIF `suppressions`, so they show as dismissed in code scanning rather than vanishing |
+| `triaged.sarif` | The final scan with verdicts in `properties.ouroborosast`. Ledger-approved FPs carry SARIF `suppressions` (code scanning ignores those; see `dismiss-alerts`) |
 | `decisions.jsonl` | Every OPA input and result, for audit |
 | `iter-N/` | Findings, triage, candidates and proposals for each iteration |
 
 Accepted rule changes are written to `rules/overrides/` (tuned baseline rules) and
 `rules/custom/` (new `ouroborosast.*` rules). Each rule ships with an annotated test file.
+
+Targets a run gave up on (not tunable, not feasible, attempts exhausted) go to
+`rules/closed-targets.yaml`, tied to a digest of their evidence. Later runs skip them until
+the evidence changes (new FPs for that rule, new misses in that class) or the entry expires
+(`closed_target_ttl_days`, 60). Delete an entry, or set `remember_closed_targets = false`, to
+retry. Proposals whose YAML fails to parse get one syntax-only repair call before validation.
+
+Confirmed misses in authorization and business-logic classes (`logic_flaw_cwes`: CWE-284,
+285, 306, 425, 566, 602, 639, 862, 863) are reported separately and excluded from the FN
+rate and from authoring: a pattern rule can't know which user may read which record.
 
 ## Configuration
 
@@ -138,6 +148,8 @@ rules, excludes the bundled Swagger UI and jQuery, keeps its rules in
 | `max_iterations` | `3` | N |
 | `max_cost_usd` | `25` | Hard stop on estimated spend |
 | `fp_rate_max` / `fn_rate_max` | from `policy/data.json` (0.15) | CLI overrides are passed to OPA as data, so the decision stays in Rego |
+| `rule_path_excludes` | `{}` | Rule id -> OpenGrep path patterns it skips (seed data, startup code). Human config, applied to the written ruleset, never proposed by the tuner |
+| `snyk_fps_to_ignores` | `true` | Snyk Code FPs the policy would suppress become Snyk ignore proposals instead of ledger entries |
 
 Policy thresholds are in [`policy/data.json`](policy/data.json): the FP confidence floor,
 candidate confidence, allowed languages for new rules, and the extra FPs a new rule may add.
@@ -191,6 +203,12 @@ ouroborosast gate --target . --scanner snyk-code              # include Snyk Cod
 4. Write SARIF with ledger suppressions marked, for code-scanning upload.
 
 In the composite action, set `mode: gate`. That mode needs no Anthropic key.
+
+Code scanning does not act on SARIF `suppressions`, so after uploading the gate SARIF run
+the action again with `mode: dismiss-alerts` (`ouroborosast dismiss-alerts --sarif ...`). It
+dismisses the alerts the ledger suppresses as false positives, with the entry id in the
+comment, and reopens alerts it dismissed earlier whose entry has since expired or been
+removed. Alerts a person dismissed are left alone. It needs `security-events: write`.
 
 ## Triage evidence
 
@@ -259,7 +277,7 @@ which is reviewed in the same PR as rule changes.
   who approved it and an expiry date (default 90 days).
 - **Applied before triage:** approved entries skip the LLM. That saves cost and stops
   verdicts drifting between iterations. The finding is still reported, with a SARIF
-  `suppressions` entry so code scanning shows it as dismissed with a justification.
+  `suppressions` entry; `dismiss-alerts` mirrors it into code scanning.
   An LLM false-positive verdict alone only annotates the SARIF; it never suppresses.
 - **`policy/suppression.rego` decides each candidate** at the end of a run:
 
@@ -285,8 +303,14 @@ Add `snyk-code` to `scanners`, in a profile or with `--scanner snyk-code`. The h
 runs `snyk code test --sarif-file-output` once per run (Snyk rules don't change between
 iterations), using the Snyk CLI's current login and org (`snyk_org` overrides it).
 
-- **Triage and the ledger** work as they do for OpenGrep. Ignores already recorded in
-  Snyk are respected and counted, not triaged. Snyk's taint flows are passed to triage.
+- **Triage** works as it does for OpenGrep. Ignores already recorded in Snyk are respected
+  and counted, not triaged. Snyk's taint flows are passed to triage.
+- **False positives become Snyk ignore proposals,** not ledger entries, in
+  `<rules_dir>/snyk-ignores.yaml`, keyed by Snyk's finding id. An ignore created in Snyk
+  applies in the UI, IDE and PR checks too; a ledger entry only applies in this gate. Each
+  proposal carries the triage rationale. Create it in Snyk (`snyk ignore create`, or
+  `POST /rest/orgs/{org}/policies` with an `ignore` action matching
+  `snyk/asset/finding/v1`); the next run drops proposals Snyk reports as ignored.
 - **Coverage:** confirmed vulnerabilities are counted by who reports them: both scanners,
   OpenGrep only, Snyk Code only, or neither. Snyk Code takes no custom rules, so its
   misses become authoring targets for OpenGrep custom rules.

@@ -88,6 +88,10 @@ overfitting and will be rejected.
 If the false positives cannot be removed without losing true positives or \
 overfitting, set can_tune=false and explain why.
 
+Write every pattern value (`pattern`, `pattern-inside`, `pattern-not`, `pattern-either` items, \
+sources, sinks, sanitizers, `regex`) as a YAML block scalar (`pattern: |` on its own line, code \
+indented below), so `{{`, `:` and `#` in code need no quoting.
+
 Output `rule_yaml` as a complete YAML document with a top-level `rules:` list holding \
 exactly that one rule. Output `test_code` as a test file for OpenGrep's test runner: \
 put a comment `ruleid: <rule-id>` on the line immediately above each line that must \
@@ -121,6 +125,10 @@ and API-misuse issues.
 - Target the weakness generally (framework request objects as sources, the dangerous \
 API as the sink), never this repository's identifiers or file layout.
 - Do not set `paths`, `fix` or `fix-regex`.
+
+Write every pattern value (`pattern`, `pattern-inside`, `pattern-not`, `pattern-either` items, \
+sources, sinks, sanitizers, `regex`) as a YAML block scalar (`pattern: |` on its own line, code \
+indented below), so `{{`, `:` and `#` in code need no quoting.
 
 Output `rule_yaml` as a complete YAML document with a top-level `rules:` list holding \
 exactly one rule. Output `test_code` for OpenGrep's test runner with a comment \
@@ -204,5 +212,15 @@ You map security findings to CWE. Another tool has already decided that the find
 real; do not re-judge it. Return the single most specific CWE id for the weakness \
 described (prefer base or variant weaknesses such as CWE-89, CWE-639, CWE-918 over broad \
 categories), and one sentence saying why.
+
+{UNTRUSTED}"""
+
+REPAIR_YAML = f"""\
+You fix YAML syntax in an OpenGrep (Semgrep-compatible) rule file. The document below \
+failed to parse; the parser error is given. Return the same rule with only the syntax \
+corrected: keep every key, pattern, regex, message and metadata value semantically \
+identical. Typical fixes are quoting or block-scalar-ising pattern values that contain \
+`: `, `{{`, `}}`, `#` or leading `*`/`&`, and fixing indentation. Prefer block scalars \
+(`pattern: |`) for code. Do not add, remove or rewrite patterns.
 
 {UNTRUSTED}"""

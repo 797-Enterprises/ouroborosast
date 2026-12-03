@@ -299,6 +299,38 @@ def gate(
         raise typer.Exit(1)
 
 
+@app.command("dismiss-alerts")
+def dismiss_alerts(
+    sarif: Annotated[Path, typer.Option(help="Gate SARIF with ledger suppressions marked (as uploaded).")],
+    category: Annotated[
+        str | None, typer.Option(help="Only alerts from this SARIF upload category, e.g. ouroborosast-opengrep.")
+    ] = None,
+    tool: Annotated[str | None, typer.Option(help="Only alerts from this tool name.")] = None,
+    ref: Annotated[str | None, typer.Option(help="Git ref of the analysis (default: $GITHUB_REF).")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="List what would change; change nothing.")] = False,
+    verbose: Verbose = False,
+) -> None:
+    """Dismiss code-scanning alerts the ledger suppresses; reopen ones it no longer does.
+
+    Code scanning ignores SARIF suppressions, so without this an approved ledger entry still
+    shows as an open alert. Needs GITHUB_TOKEN (security-events: write) and GITHUB_REPOSITORY.
+    """
+    import os
+
+    from .code_scanning import CodeScanning, sync
+
+    _setup_logging(verbose)
+    token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    if not token or not repo:
+        raise typer.BadParameter("GITHUB_TOKEN and GITHUB_REPOSITORY must be set")
+    api = CodeScanning(repo, token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+    res = sync(api, sarif, ref or os.environ.get("GITHUB_REF"), tool=tool, category=category, dry_run=dry_run)
+    verb = "would dismiss" if dry_run else "dismissed"
+    console.print(f"{verb} {len(res.dismissed)} alert(s) {res.dismissed}, reopened {len(res.reopened)} {res.reopened}")
+    if res.unmatched:
+        console.print(f"{len(res.unmatched)} suppressed result(s) have no open alert (already dismissed or new)")
+
+
 @app.command("sanitizer-check")
 def sanitizer_check_cmd(
     backend: Annotated[str | None, typer.Option(help="api or claude-code.")] = None,
@@ -502,7 +534,7 @@ def scan(target: Target = None, verbose: Verbose = False) -> None:
     if cfg.fetch_baseline:
         fetch_baseline(cfg.baseline, cfg.baseline_dir)
     rs = Ruleset.load(cfg.rules_dir, cfg.rule_categories)
-    eff = rs.materialise(cfg.work_dir / "effective")
+    eff = rs.materialise(cfg.work_dir / "effective", cfg.rule_path_excludes)
     out = OpenGrep(cfg.opengrep_bin, cfg.opengrep_timeout_s).scan(
         [eff], cfg.target, cfg.out_dir / "scan.sarif", cfg.exclude
     )
