@@ -47,6 +47,32 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+class ApiLimitReached(RuntimeError):
+    """The API refused for account reasons (usage limit, credit, billing). Nothing in this run can fix it."""
+
+
+# Stable ``error.details.error_code`` values that mean the account, not the request, is the problem.
+_LIMIT_CODES = {
+    "enforced_spend_limit_reached",
+    "contract_spend_limit_reached",
+    "linked_organization_spend_limit_reached",
+    "linked_organization_billing_unavailable",
+    "organization_on_hold",
+}
+# Fallback for responses without a code (the console usage-limit 400 carries only a message).
+_LIMIT_MARKERS = ("usage limit", "spend limit", "credit balance")
+
+
+def _account_limit(e: anthropic.APIStatusError) -> str | None:
+    """The API's message when ``e`` is an account-level limit, else None."""
+    msg = e.api_message or str(e)
+    if isinstance(e, anthropic.PaymentRequiredError) or e.type == "billing_error" or e.error_code in _LIMIT_CODES:
+        return msg
+    if isinstance(e, anthropic.BadRequestError) and any(m in msg.lower() for m in _LIMIT_MARKERS):
+        return msg
+    return None
+
+
 class LLM(Protocol):
     async def structured(
         self, *, role: Role, task: str, system: str, user: str, schema: type[T], effort: Effort | None = None
@@ -194,6 +220,7 @@ class AnthropicLLM:
         self.client = client or anthropic.AsyncAnthropic(max_retries=4)
         self._sem = asyncio.Semaphore(cfg.concurrency)
         self._usage = Usage()
+        self._limit: str | None = None  # set once the API reports an account limit; later calls fail fast
         self.cache_dir = cfg.cache_dir / "llm"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -217,6 +244,8 @@ class AnthropicLLM:
             return schema.model_validate_json(cache.read_text())
         if self._usage.cost_usd >= self.cfg.max_cost_usd:
             raise BudgetExceeded(f"estimated spend ${self._usage.cost_usd:.2f} reached cap ${self.cfg.max_cost_usd}")
+        if self._limit is not None:
+            raise ApiLimitReached(self._limit)
 
         kwargs: dict[str, object] = {}
         if self.cfg.server_side_fallback:
@@ -232,7 +261,12 @@ class AnthropicLLM:
                     output_format=schema,
                     **kwargs,  # type: ignore[arg-type]
                 )
-            except anthropic.BadRequestError:
+            except (anthropic.BadRequestError, anthropic.PaymentRequiredError) as e:
+                if (limit := _account_limit(e)) is not None:
+                    if self._limit is None:
+                        log.error("API account limit (task=%s): %s", task, limit)
+                    self._limit = limit
+                    raise ApiLimitReached(limit) from e
                 log.exception("bad request for task=%s model=%s", task, model)
                 raise
             except anthropic.RateLimitError:

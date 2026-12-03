@@ -29,7 +29,7 @@ from . import agents
 from . import rift as rift_mod
 from . import snyk as snyk_mod
 from .config import HarnessConfig
-from .llm import LLM, BudgetExceeded, LLMRefusal
+from .llm import LLM, ApiLimitReached, BudgetExceeded, LLMRefusal
 from .matching import family, match, match_snyk
 from .models import (
     Candidate,
@@ -80,6 +80,7 @@ class LoopResult(BaseModel):
     candidates: list[Candidate]
     stop_reason: str
     usage: dict[str, Any]
+    stop_detail: str = ""  # why the run stopped early (budget, API account limit)
     final_sarif: Path | None = None
     events: list[RunEvent] = Field(default_factory=list)
     started_at: str = ""
@@ -849,7 +850,7 @@ class Harness:
         evaluations: list[Evaluation] = []
         by_iteration: list[dict[str, Any]] = []
         accepted_last = 0
-        stop = "max_iterations"
+        stop, stop_detail = "max_iterations", ""
         try:
             for i in range(self.cfg.max_iterations + 1):
                 mark = self.llm.usage.snapshot()
@@ -872,7 +873,12 @@ class Harness:
         except BudgetExceeded as e:
             log.error("%s", e)
             self.event("policy", f"Stopped: {e}", level="warn")
-            stop = "budget"
+            stop, stop_detail = "budget", str(e)
+        except ApiLimitReached as e:
+            # Account-level refusal (usage limit, credit). Keep what earlier iterations accepted
+            # and report it; the partial iteration's work is dropped.
+            self.event("policy", f"Stopped: Anthropic API account limit: {e}", level="warn")
+            stop, stop_detail = "api_limit", str(e)
 
         outcomes: list[SuppressionOutcome] = []
         ledger_status: list[LedgerEntryStatus] = []
@@ -895,6 +901,7 @@ class Harness:
             proposals=self.proposals,
             candidates=self.candidates or [],
             stop_reason=stop,
+            stop_detail=stop_detail,
             usage={**self.llm.usage.as_dict(), "by_iteration": by_iteration},
             final_sarif=final_sarif,
             events=self.events,

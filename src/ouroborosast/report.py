@@ -24,6 +24,7 @@ def write_reports(cfg: HarnessConfig, result: LoopResult) -> tuple[Path, Path]:
             "baseline": cfg.baseline.model_dump(),
         },
         "stop_reason": result.stop_reason,
+        "stop_detail": result.stop_detail,
         "metrics": [e.metrics.model_dump() for e in result.evaluations],
         "proposals": [p.model_dump(mode="json") for p in result.proposals],
         "false_negatives": [
@@ -63,6 +64,11 @@ def _pct(x: float) -> str:
 def render_markdown(result: LoopResult) -> str:
     evs = result.evaluations
     lines = ["## OuroborosAST: OpenGrep tuning run", ""]
+    if result.stop_detail and result.stop_reason in ("budget", "api_limit"):
+        what = "Anthropic API account limit" if result.stop_reason == "api_limit" else "Spend cap"
+        lines += ["> [!WARNING]", f"> **Stopped early. {what}:** {result.stop_detail}", ""]
+    if not evs:
+        lines += [f"**Stop reason:** `{result.stop_reason}` before any evaluation completed.", ""]
     if evs:
         first, last = evs[0].metrics, evs[-1].metrics
         lines += [

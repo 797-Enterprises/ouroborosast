@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from ouroborosast.config import HarnessConfig
-from ouroborosast.llm import AnthropicLLM, BudgetExceeded, LLMRefusal
+from ouroborosast.llm import AnthropicLLM, ApiLimitReached, BudgetExceeded, LLMRefusal
 from ouroborosast.matching import family, match
 from ouroborosast.models import Candidate, Finding, IterationMetrics, TriageOutput, TriageRecord
 from ouroborosast.policy import PolicyEngine
@@ -303,6 +303,52 @@ async def test_llm_refusal_and_budget(tmp_path: Path) -> None:
     cfg.max_cost_usd = 10
     with pytest.raises(LLMRefusal, match="cyber"):
         await llm.structured(role="worker", task="t", system="s", user="u", schema=TriageOutput)
+
+
+def _api_error(cls: Any, status: int, message: str) -> Any:
+    import httpx2
+
+    req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+    return cls(f"Error code: {status} - {body}", response=httpx2.Response(status, request=req), body=body)
+
+
+class _Raising(_Messages):
+    async def parse(self, **kwargs: Any) -> Any:
+        self.kwargs.append(kwargs)
+        raise self.resp
+
+
+async def test_llm_account_limit_stops_and_fails_fast(tmp_path: Path) -> None:
+    import anthropic
+
+    msg = "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+    client = SimpleNamespace(beta=SimpleNamespace(messages=_Raising(_api_error(anthropic.BadRequestError, 400, msg))))
+    llm = AnthropicLLM(HarnessConfig(work_dir=tmp_path), client=client)
+    for user in ("u1", "u2"):
+        with pytest.raises(ApiLimitReached, match="regain access on 2027-01-01"):
+            await llm.structured(role="worker", task="scan", system="s", user=user, schema=TriageOutput)
+    assert len(client.beta.messages.kwargs) == 1  # second call never reached the API
+
+    other = _api_error(anthropic.BadRequestError, 400, "messages: field required")
+    llm = AnthropicLLM(
+        HarnessConfig(work_dir=tmp_path), client=SimpleNamespace(beta=SimpleNamespace(messages=_Raising(other)))
+    )
+    with pytest.raises(anthropic.BadRequestError):  # an ordinary bad request is still a bug, not a stop
+        await llm.structured(role="worker", task="scan", system="s", user="u3", schema=TriageOutput)
+
+
+def test_report_shows_early_stop_without_evaluations() -> None:
+    from ouroborosast.loop import LoopResult
+    from ouroborosast.report import render_markdown
+
+    md = render_markdown(
+        LoopResult(
+            evaluations=[], proposals=[], candidates=[], stop_reason="api_limit", usage={}, stop_detail="usage limits"
+        )
+    )
+    assert "> **Stopped early. Anthropic API account limit:** usage limits" in md
+    assert "`api_limit` before any evaluation completed" in md
 
 
 async def test_claude_code_backend_is_isolated_and_parses(tmp_path: Path) -> None:

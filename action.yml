@@ -68,7 +68,7 @@ outputs:
     description: Path to the JSON report.
     value: ${{ steps.run.outputs.report }}
   stop-reason:
-    description: converged | max_iterations | stalled | budget (tune mode)
+    description: converged | max_iterations | stalled | budget | api_limit (tune mode)
     value: ${{ steps.run.outputs.stop-reason }}
   gate:
     description: pass | fail (gate mode)
@@ -166,5 +166,10 @@ runs:
         else
           echo "::warning::rules report could not be generated"
         fi
-        echo "stop-reason=$(jq -r .stop_reason "${out}/report.json" 2>/dev/null || echo error)" >> "${GITHUB_OUTPUT}"
+        stop="$(jq -r .stop_reason "${out}/report.json" 2>/dev/null || echo error)"
+        echo "stop-reason=${stop}" >> "${GITHUB_OUTPUT}"
+        case "${stop}" in
+          api_limit) echo "::error title=Anthropic API limit::$(jq -r .stop_detail "${out}/report.json")" ;;
+          budget) echo "::warning title=Spend cap reached::$(jq -r .stop_detail "${out}/report.json")" ;;
+        esac
         exit "${rc}"
