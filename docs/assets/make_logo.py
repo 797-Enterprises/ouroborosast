@@ -1,6 +1,6 @@
 """Generate docs/assets/logo.svg: a tapered snake ring swallowing its tail around a small AST.
 
-    python3 docs/assets/make_logo.py docs/assets/logo.svg
+python3 docs/assets/make_logo.py docs/assets/logo.svg
 """
 
 import math
@@ -110,4 +110,5 @@ svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="36 36 440 440" width=
   </g>
 </svg>
 """
-open(sys.argv[1], "w").write(svg)
+with open(sys.argv[1], "w") as f:
+    f.write(svg)
