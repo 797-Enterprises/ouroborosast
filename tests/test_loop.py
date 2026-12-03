@@ -97,6 +97,25 @@ async def test_judge_veto_blocks_valid_change(workspace: HarnessConfig) -> None:
     assert tune.decision is not None and "judge did not approve" in tune.decision.reasons
 
 
+async def test_judge_rejections_are_not_remembered_across_runs(workspace: HarnessConfig) -> None:
+    def veto(_user: str) -> JudgeOutput:
+        return JudgeOutput(
+            decision="reject", posture_impact="degrades", overfitting_risk="high", generalizes=False,
+            concerns=[], rationale="no",
+        )  # fmt: skip
+
+    workspace.max_iterations = 2
+    workspace.max_attempts_per_target = 1  # one rejection closes the target for this run
+    await _harness(workspace, FakeLLM(workspace.target, tune=_good_tune(), judge=veto)).run()
+    path = workspace.closed_targets_path
+    closed = yaml.safe_load(path.read_text())["closed"] if path.exists() else []
+    assert not any(c["target"].startswith("tune:") for c in closed)
+
+    llm = FakeLLM(workspace.target, tune=_good_tune())
+    result = await _harness(workspace, llm).run()
+    assert any(p.kind == "tune" and p.accepted for p in result.proposals)  # retried, and it got through
+
+
 async def test_rule_breaking_upstream_tests_is_rejected_without_judge(workspace: HarnessConfig) -> None:
     """Dropping the positive pattern kills the upstream `ruleid:` case; the judge is never asked."""
     y, t = proposal("tune")

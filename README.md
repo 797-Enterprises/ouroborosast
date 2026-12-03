@@ -114,8 +114,10 @@ Outputs go to `.ouroborosast/out/`:
 Accepted rule changes are written to `rules/overrides/` (tuned baseline rules) and
 `rules/custom/` (new `ouroborosast.*` rules). Each rule ships with an annotated test file.
 
-Targets a run gave up on (not tunable, not feasible, attempts exhausted) go to
-`rules/closed-targets.yaml`, tied to a digest of their evidence. Later runs skip them until
+Targets the proposer refused (not tunable, not feasible) go to
+`rules/closed-targets.yaml`, tied to a digest of their evidence. Targets whose attempts
+ran out on judge or validation rejections close for that run only, since a later run often
+gets a proposal through. Later runs skip them until
 the evidence changes (new FPs for that rule, new misses in that class) or the entry expires
 (`closed_target_ttl_days`, 60). Delete an entry, or set `remember_closed_targets = false`, to
 retry. Proposals whose YAML fails to parse get one syntax-only repair call before validation.

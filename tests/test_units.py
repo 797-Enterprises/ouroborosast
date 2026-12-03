@@ -667,22 +667,30 @@ def test_logic_flaws_are_not_counted_as_false_negatives() -> None:
 def test_closed_targets_reopen_on_new_evidence_or_expiry(tmp_path: Path) -> None:
     from datetime import date, timedelta
 
-    from ouroborosast.closed_targets import ClosedTargets, digest
+    from ouroborosast.closed_targets import ClosedTarget, ClosedTargets, digest
 
     path = tmp_path / "closed-targets.yaml"
     today = date(2026, 12, 1)
     ct = ClosedTargets.load(path)
     ev = digest(["b", "a"])
     assert ev == digest(["a", "b"])
-    ct.record("tune:r1", ev, "not tunable:   needs\ntype info", today, ttl_days=30)
+    ct.record("tune:r1", ev, "proposer: not tunable -   needs\ntype info", today, ttl_days=30)
     assert ct.save() and not ct.save()  # second save: nothing changed
     ct = ClosedTargets.load(path)
     assert ct.closed("tune:r1", ev, today) is not None
-    assert ct.entries["tune:r1"].reason == "not tunable: needs type info"
+    assert ct.entries["tune:r1"].reason == "proposer: not tunable - needs type info"
     assert ct.closed("tune:r1", digest(["a", "b", "c"]), today) is None
     assert ct.closed("tune:r1", ev, today + timedelta(days=31)) is None
     ct.prune(today + timedelta(days=31))
     assert ct.save() and "tune:r1" not in ClosedTargets.load(path).entries
+
+    # Entries from before refusal-only memory (judge rejections) are ignored and pruned.
+    ct.entries["tune:r2"] = ClosedTarget(
+        target="tune:r2", digest=ev, reason="judge did not approve", closed_at="2026-12-01", expires_at="2027-01-30"
+    )
+    assert ct.closed("tune:r2", ev, today) is None
+    ct.prune(today)
+    assert "tune:r2" not in ct.entries
 
 
 def test_snyk_ignore_proposals_merge_and_drop_ignored(tmp_path: Path) -> None:

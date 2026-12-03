@@ -1,8 +1,10 @@
 """Targets earlier runs gave up on, so later runs do not pay to rediscover that.
 
-A tuning or authoring target is closed when the proposer says it cannot be done (not
-tunable, not feasible) or when its attempts run out. Within a run that is remembered in
-``Harness.closed``; this file carries it across runs. It lives beside the rules
+Within a run a tuning or authoring target is closed when the proposer says it cannot be
+done (not tunable, not feasible) or when its attempts run out (``Harness.closed``). Only
+the first kind is carried across runs in this file: a proposer's judgement that the
+evidence admits no rule. Attempts that ran out on judge or validation rejections are not
+a dead end, since a later run often gets a proposal through, so they stay in-run only. It lives beside the rules
 (``<rules_dir>/closed-targets.yaml``) and arrives in the same PR, so a reviewer sees
 what the harness stopped trying.
 
@@ -37,6 +39,13 @@ class ClosedTarget(BaseModel):
     expires_at: str
 
 
+REFUSAL_PREFIXES = ("proposer: not tunable", "author: not feasible")
+
+
+def is_refusal(reason: str) -> bool:
+    return reason.startswith(REFUSAL_PREFIXES)
+
+
 def digest(parts: Iterable[str]) -> str:
     return hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest()[:16]
 
@@ -60,7 +69,7 @@ class ClosedTargets:
         e = self.entries.get(target)
         if e is None or e.digest != evidence or date.fromisoformat(e.expires_at) < today:
             return None
-        return e
+        return e if is_refusal(e.reason) else None  # entries written before refusal-only memory
 
     def record(self, target: str, evidence: str, reason: str, today: date, ttl_days: int) -> None:
         current = self.entries.get(target)
@@ -76,7 +85,9 @@ class ClosedTargets:
         self._dirty = True
 
     def prune(self, today: date) -> None:
-        stale = [k for k, e in self.entries.items() if date.fromisoformat(e.expires_at) < today]
+        stale = [
+            k for k, e in self.entries.items() if date.fromisoformat(e.expires_at) < today or not is_refusal(e.reason)
+        ]
         for k in stale:
             del self.entries[k]
         self._dirty = self._dirty or bool(stale)

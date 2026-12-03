@@ -118,6 +118,7 @@ class Harness:
     memory: ClosedTargets | None = None  # targets earlier runs closed (rules/closed-targets.yaml)
     _digests: dict[str, str] = field(default_factory=dict)  # target -> evidence digest seen this run
     _remembered: set[str] = field(default_factory=set)  # targets skipped because an earlier run closed them
+    _refused: set[str] = field(default_factory=set)  # targets the proposer said cannot be done
 
     @property
     def snyk_cli(self) -> snyk_mod.SnykCode:
@@ -706,6 +707,7 @@ class Harness:
         rec.test_code = prop.test_code or None
         if not prop.can_tune:
             self.closed.add(key)
+            self._refused.add(key)
             rec.decision = Decision(allow=False, reasons=[f"proposer: not tunable - {prop.reasoning[:300]}"])
             return 0
 
@@ -783,6 +785,7 @@ class Harness:
         rec.test_code = prop.test_code or None
         if not prop.feasible:
             self.closed.add(key)
+            self._refused.add(key)
             rec.decision = Decision(allow=False, reasons=[f"author: not feasible - {prop.feasibility_reasoning[:300]}"])
             return 0
 
@@ -1029,12 +1032,16 @@ class Harness:
         return [o for o in outs if o.outcome != "existing"]
 
     def _save_memory(self) -> None:
-        """Record targets this run closed, with the evidence they were closed on."""
+        """Record targets the proposer refused this run, with the evidence they were refused on.
+
+        Targets closed because attempts ran out on judge or validation rejections are not
+        recorded; see ``closed_targets``.
+        """
         if self.memory is None:
             return
         today = date.today()
-        for key in sorted(self.closed - self._remembered):
-            if not key.startswith(("tune:", "author:")) or key not in self._digests:
+        for key in sorted(self._refused - self._remembered):
+            if key not in self._digests:
                 continue
             kind, target = key.split(":", 1)
             rec = next(
