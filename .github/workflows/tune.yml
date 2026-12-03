@@ -101,11 +101,9 @@ jobs:
         with:
           branch: ouroborosast/rule-updates
           delete-branch: true
-          add-paths: |
-            rules/overrides/**
-            rules/custom/**
-            rules/suppressions.yaml
-            rules/snyk-sanitizers.yaml
+          # The whole rules folder: a file the run didn't create (snyk-sanitizers.yaml when no
+          # sanitizer is proposed) would abort git add. rules/baseline/ is git-ignored.
+          add-paths: rules
           commit-message: "rules: harness-tuned updates from ${{ env.TARGET_REPO }}@${{ env.TARGET_REF }}"
           title: "rules: harness-tuned OpenGrep updates (${{ env.TARGET_REPO }})"
           body-path: .ouroborosast/out/report.md
