@@ -147,7 +147,8 @@ rules, excludes the bundled Swagger UI and jQuery, keeps its rules in
 | `model` | `claude-sonnet-5-5` | Triage, scan, tune, author |
 | `judge_model` | `claude-opus-5-5` | The default differs from `model` so the reviewer doesn't share the proposer's blind spots |
 | `effort` / `judge_effort` | `high` | |
-| `max_iterations` | `3` | N |
+| `max_iterations` | `3` | N. Later iterations cost far less than the first (triage and review are cached), and stall detection stops early |
+| `max_attempts_per_target` | `4` | Proposals per noisy rule or missed class within a run, each seeing the earlier rejections |
 | `max_cost_usd` | `25` | Hard stop on estimated spend |
 | `fp_rate_max` / `fn_rate_max` | from `policy/data.json` (0.15) | CLI overrides are passed to OPA as data, so the decision stays in Rego |
 | `rule_path_excludes` | `{}` | Rule id -> OpenGrep path patterns it skips (seed data, startup code). Human config, applied to the written ruleset, never proposed by the tuner |
@@ -157,7 +158,9 @@ Policy thresholds are in [`policy/data.json`](policy/data.json): the FP confiden
 candidate confidence, allowed languages for new rules, and the extra FPs a new rule may add.
 
 LLM responses are cached on disk, keyed by model, prompt version, schema and input. Re-runs
-and later iterations only pay for changed inputs. The independent scan runs once per run.
+and later iterations only pay for changed inputs. Rule, authoring and sanitizer proposals
+(`run_scoped_cache_tasks`) are cached within a run only: replaying a rejected proposal in
+the next run would only be rejected again. The independent scan runs once per run.
 Calls opt into server-side refusal fallbacks, because security content can trip the
 classifiers.
 

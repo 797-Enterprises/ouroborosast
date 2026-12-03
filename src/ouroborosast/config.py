@@ -74,7 +74,17 @@ class HarnessConfig(BaseSettings):
 
     # --- Loop ------------------------------------------------------------------------
     max_iterations: int = Field(3, ge=0, le=20)
-    max_attempts_per_target: int = Field(2, ge=1, description="Tuning/authoring retries per rule or FN.")
+    max_attempts_per_target: int = Field(
+        4,
+        ge=1,
+        description="Tuning/authoring retries per rule or FN within a run. Each retry carries the earlier "
+        "rejection reasons; later iterations only matter while targets have attempts left.",
+    )
+    run_scoped_cache_tasks: list[str] = Field(
+        default_factory=lambda: ["tune", "author", "sanitizer"],
+        description="LLM tasks cached within a run only, so a rerun gets fresh proposals instead of "
+        "replaying rejected ones.",
+    )
     max_new_rules_per_iteration: int = Field(5, ge=0)
     remember_closed_targets: bool = Field(
         True, description="Skip tuning/authoring targets an earlier run closed, while their evidence is unchanged."

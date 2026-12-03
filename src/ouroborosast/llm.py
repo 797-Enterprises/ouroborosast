@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar
@@ -198,10 +199,14 @@ class Usage:
         }
 
 
-def cache_path(cache_dir: Path, model: str, effort: str, system: str, user: str, schema: type[BaseModel]) -> Path:
+def cache_path(
+    cache_dir: Path, model: str, effort: str, system: str, user: str, schema: type[BaseModel], scope: str = ""
+) -> Path:
+    """Cache file for one request. ``scope`` set to a per-run value keeps the entry to that run."""
     h = hashlib.sha256()
     for part in (
         PROMPT_VERSION,
+        scope,
         model,
         effort,
         schema.__name__,
@@ -214,6 +219,17 @@ def cache_path(cache_dir: Path, model: str, effort: str, system: str, user: str,
     return cache_dir / f"{h.hexdigest()}.json"
 
 
+def run_scope(cfg: HarnessConfig, task: str, run: str) -> str:
+    """Proposals are cached within a run only.
+
+    A rejected rule proposal replayed from the cache in the next run is rejected again for
+    the same reasons, so on unchanged code every retry across runs was a no-op. Triage,
+    review, verification and the judge stay cached across runs: same input, same answer
+    is what they should give.
+    """
+    return run if task.split(":", 1)[0] in cfg.run_scoped_cache_tasks else ""
+
+
 class AnthropicLLM:
     def __init__(self, cfg: HarnessConfig, client: anthropic.AsyncAnthropic | None = None) -> None:
         self.cfg = cfg
@@ -223,6 +239,7 @@ class AnthropicLLM:
         self._limit: str | None = None  # set once the API reports an account limit; later calls fail fast
         self.cache_dir = cfg.llm_cache
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._run = uuid.uuid4().hex  # one client per run
 
     @property
     def usage(self) -> Usage:
@@ -238,7 +255,7 @@ class AnthropicLLM:
     ) -> T:
         model, default_effort = self._model(role)
         effort = effort or default_effort
-        cache = cache_path(self.cache_dir, model, effort, system, user, schema)
+        cache = cache_path(self.cache_dir, model, effort, system, user, schema, run_scope(self.cfg, task, self._run))
         if cache.exists():
             self._usage.hit(model, task)
             return schema.model_validate_json(cache.read_text())
@@ -381,6 +398,7 @@ class ClaudeCodeLLM:
         )
         self.cache_dir = cfg.llm_cache
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._run = uuid.uuid4().hex  # one client per run
         self._cwd = Path(tempfile.mkdtemp(prefix="ouroborosast-claude-"))
 
     @property
@@ -394,7 +412,7 @@ class ClaudeCodeLLM:
             (self.cfg.judge_model, self.cfg.judge_effort) if role == "judge" else (self.cfg.model, self.cfg.effort)
         )
         effort = effort or default_effort
-        cache = cache_path(self.cache_dir, model, effort, system, user, schema)
+        cache = cache_path(self.cache_dir, model, effort, system, user, schema, run_scope(self.cfg, task, self._run))
         if cache.exists():
             self._usage.hit(model, task)
             return schema.model_validate_json(cache.read_text())

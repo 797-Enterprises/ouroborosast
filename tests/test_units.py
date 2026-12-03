@@ -295,6 +295,18 @@ async def test_llm_caches_and_uses_configured_models(tmp_path: Path) -> None:
     assert llm.usage.cache_hits == 1 and llm.usage.calls == 2
 
 
+async def test_proposals_are_cached_within_a_run_only(tmp_path: Path) -> None:
+    cfg = HarnessConfig(work_dir=tmp_path)
+    client = _client(_resp(parsed=TriageOutput(verdicts=[])))
+    first, second = AnthropicLLM(cfg, client=client), AnthropicLLM(cfg, client=client)
+    for llm in (first, first, second):  # one run asks twice, the next run once
+        for task in ("tune", "author", "sanitizer", "triage", "judge:tune"):
+            await llm.structured(role="worker", task=task, system="s", user=task, schema=TriageOutput)
+    assert first.usage.cache_hits == 5 and first.usage.calls == 5
+    # Next run: triage and the judge replay; proposals are asked for afresh.
+    assert second.usage.cache_hits == 2 and second.usage.calls == 3
+
+
 async def test_llm_refusal_and_budget(tmp_path: Path) -> None:
     cfg = HarnessConfig(work_dir=tmp_path, max_cost_usd=0.0)
     llm = AnthropicLLM(cfg, client=_client(_resp("refusal")))
