@@ -36,23 +36,24 @@ never decides.
 
 ```mermaid
 flowchart LR
-    subgraph evaluate
-        S[OpenGrep scan<br/>effective ruleset] --> T[LLM triage] --> C{{OPA: classify}}
-        L[LLM scan<br/>once, cached] --> V[LLM verify] --> C2{{OPA: classify}}
-        C --> M[match + metrics]
+    subgraph evaluate["evaluate"]
+        S["OpenGrep scan<br/>effective ruleset"] --> T["LLM triage"] --> C{{"OPA: classify"}}
+        L["LLM scan<br/>once, cached"] --> V["LLM verify"] --> C2{{"OPA: classify"}}
+        C --> M["match + metrics"]
         C2 --> M
     end
-    M --> D{{OPA: loop policy}}
-    D -- converged / max / stalled --> R[report + triaged SARIF]
-    D -- continue --> I
-    subgraph I[improve]
-        FP[rules with FPs] --> TU[LLM tune]
-        FN[uncovered confirmed vulns] --> AU[LLM author]
-        TU --> VA[validate:<br/>opengrep validate · upstream tests ·<br/>proposal tests · replay on target]
+    M --> D{{"OPA: loop policy"}}
+    D -- "converged / max / stalled" --> R["report + triaged SARIF"]
+    D -- "continue" --> FP
+    D -- "continue" --> FN
+    subgraph improve["improve"]
+        FP["rules with FPs"] --> TU["LLM tune"]
+        FN["uncovered confirmed vulns"] --> AU["LLM author"]
+        TU --> VA["validate:<br/>opengrep validate, upstream tests,<br/>proposal tests, replay on target"]
         AU --> VA
-        VA --> J[LLM judge<br/>separate model]
-        J --> P{{OPA: rule_change / new_rule}}
-        P -- allow --> W[write rules/overrides or rules/custom]
+        VA --> J["LLM judge<br/>separate model"]
+        J --> P{{"OPA: rule_change / new_rule"}}
+        P -- "allow" --> W["write rules/overrides or rules/custom"]
     end
     W --> S
 ```
