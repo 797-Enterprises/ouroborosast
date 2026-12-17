@@ -1,0 +1,37 @@
+# Benchmark: the same apps as node.toml, with the rules the tuning runs wrote for the
+# nodejs-goof and juice-shop forks (tuned-rules/). Results: results/node-tuned.md.
+#   uv run ouroborosast benchmark benchmarks/node-tuned.toml
+#
+# No rule was written while looking at NodeGoat. One was later edited after looking at DVNA: the NoSQL
+# rule was narrowed on 2026-12-17 because it fired on DVNA's Sequelize lookups. DVNA is therefore not a
+# clean holdout for OpenGrep.
+name = "Node.js / Express, rules tuned on nodejs-goof and juice-shop"
+engines = ["opengrep", "codeql"]
+rules_dir = "tuned-rules"
+baseline_paths = ["javascript"]
+codeql_language = "javascript"
+
+[[target]]
+name = "nodegoat"
+repo = "https://github.com/OWASP/NodeGoat"       # Apache-2.0
+commit = "c5cb68a7084e4ae7dcc60e6a98768720a81841e8"
+role = "holdout"
+truth = "truth/nodegoat.yaml"
+# The tutorial pages explain the vulnerabilities, so they are not app code.
+exclude = ["test", "Gruntfile.js", "app/views/tutorial", "app/assets/vendor", "app/assets/js/chart"]
+
+[[target]]
+name = "dvna"
+repo = "https://github.com/appsecco/dvna"        # MIT
+commit = "9ba473add536f66ac9007966acb2a775dd31277a"
+role = "holdout"
+truth = "truth/dvna.yaml"
+exclude = ["public/assets", "docs", "views/vulnerabilities"]
+
+[[target]]
+name = "nodejs-goof"
+repo = "https://github.com/snyk-labs/nodejs-goof" # Apache-2.0
+commit = "add14ba59e98240d9e00a235dd7d42cd61ae9912"
+role = "tuned-on"
+truth = "truth/nodejs-goof.yaml"
+exclude = ["tests", "exploits", "public/js"]

@@ -1,0 +1,42 @@
+rules:
+- id: ouroborosast.document-write-to-opened-window
+  languages:
+  - typescript
+  severity: ERROR
+  message: 'Non-constant data is written with document.write() into a window created by window.open().
+    The new about:blank window inherits the opener''s origin, so any HTML or script in the data (for example
+    server-supplied user content) runs in the application''s origin (DOM XSS). Do not write untrusted
+    data as HTML. Use textContent or a text node, HTML-encode the data, or sanitize it with a vetted library
+    such as DOMPurify before writing.
+
+    '
+  patterns:
+  - pattern-either:
+    - pattern: 'window.open(...)!.document.write($X)
+
+        '
+    - pattern: 'window.open(...).document.write($X)
+
+        '
+  - pattern-not: 'window.open(...)!.document.write("...")
+
+      '
+  - pattern-not: 'window.open(...).document.write("...")
+
+      '
+  metadata:
+    cwe:
+    - 'CWE-79: Improper Neutralization of Input During Web Page Generation (''Cross-site Scripting'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    references:
+    - https://owasp.org/www-community/attacks/DOM_Based_XSS
+    - https://developer.mozilla.org/en-US/docs/Web/API/Document/write
+    technology:
+    - typescript
+    - angular
+    - browser

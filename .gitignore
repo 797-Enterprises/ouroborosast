@@ -16,6 +16,7 @@ dist/
 # test fixtures under tests/fixtures/rules/baseline/ are still tracked.
 /rules/baseline/
 /targets/*/rules/baseline/
+/benchmarks/tuned-rules/baseline/
 .env
 
 .DS_Store

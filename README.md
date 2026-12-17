@@ -260,6 +260,18 @@ against a fixed answer key. No model calls. The report goes to `.ouroborosast/be
   The suite won't load with it until `snyk_permission` records who approved it. Its rules can't be
   tuned either: "tuned" there means after the ignores recorded in Snyk.
 
+**Latest results** ([full report](benchmarks/results/node-tuned.md)), on two apps the rules were not tuned
+on (NodeGoat and DVNA, 32 labelled vulnerabilities). The rules came from tuning on nodejs-goof and juice-shop.
+Reproduce with `benchmarks/node-tuned.toml`.
+
+| Engine | Found, stock rules | Found, tuned rules | Precision, stock to tuned |
+|---|---:|---:|---:|
+| CodeQL | 18 | 20 | 100% to 100% |
+| OpenGrep | 12 | 13 | 90% to 90% |
+
+These are provisional: no person has signed the answer keys, the samples are small, and one OpenGrep rule was
+corrected after seeing its DVNA hits.
+
 ## CI gate (no LLM)
 
 The tuning loop is expensive and runs on a schedule. Pull requests run the **gate**

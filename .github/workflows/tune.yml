@@ -10,7 +10,7 @@ on:
         default: snyk-labs/nodejs-goof
       target-ref:
         description: Branch, tag or SHA of the target
-        default: master
+        default: main
       model:
         description: Worker model
         default: claude-sonnet-5-5
@@ -39,7 +39,7 @@ concurrency:
 jobs:
   tune:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 350 # CodeQL compiles every proposed query, a minute or more each
     environment: llm # gate the API key behind an environment with required reviewers if desired
     permissions:
       contents: write # push the rule-update branch
@@ -47,7 +47,7 @@ jobs:
       security-events: write # upload triaged SARIF
     env:
       TARGET_REPO: ${{ inputs.target-repository || 'snyk-labs/nodejs-goof' }}
-      TARGET_REF: ${{ inputs.target-ref || 'master' }}
+      TARGET_REF: ${{ inputs.target-ref || 'main' }}
     steps:
       - name: Check out harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,7 +83,10 @@ jobs:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         with:
           target: _target
-          scanners: snyk-code snyk-sca
+          # No snyk-code: the report is a public artifact and would show Snyk's rates beside CodeQL's.
+          scanners: ${{ secrets.SNYK_TOKEN != '' && 'codeql snyk-sca' || 'codeql' }}
+          # GitHub's CodeQL terms: free in CI for open-source code hosted on GitHub.com. Only tune such targets.
+          codeql-license: open-source
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           model: ${{ inputs.model || 'claude-sonnet-5-5' }}
           judge-model: ${{ inputs.judge-model || 'claude-opus-5-5' }}
@@ -123,6 +126,6 @@ jobs:
           # sanitizer is proposed) would abort git add. rules/baseline/ is git-ignored.
           add-paths: rules
           commit-message: "rules: harness-tuned updates from ${{ env.TARGET_REPO }}@${{ env.TARGET_REF }}"
-          title: "rules: harness-tuned OpenGrep updates (${{ env.TARGET_REPO }})"
+          title: "rules: harness-tuned OpenGrep and CodeQL updates (${{ env.TARGET_REPO }})"
           body-path: .ouroborosast/out/report.md
           labels: ouroborosast, rules

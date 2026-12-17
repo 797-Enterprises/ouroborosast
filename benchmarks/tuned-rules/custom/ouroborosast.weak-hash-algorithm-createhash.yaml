@@ -1,0 +1,39 @@
+rules:
+- id: ouroborosast.weak-hash-algorithm-createhash
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'A weak, fast hash algorithm (MD4, MD5 or SHA-1) is used via crypto.createHash. These are broken
+    for collision resistance and are far too fast for password or secret hashing, so leaked hashes can
+    be cracked with rainbow tables or brute force. Use a slow salted password hash (bcrypt, scrypt, argon2
+    or crypto.scrypt/pbkdf2) for credentials, and SHA-256 or stronger for integrity digests. Use HMAC
+    with a secret key for signatures.
+
+    '
+  pattern-either:
+  - pattern: '$C.createHash("md5", ...)
+
+      '
+  - pattern: '$C.createHash("md4", ...)
+
+      '
+  - pattern: '$C.createHash("sha1", ...)
+
+      '
+  metadata:
+    cwe:
+    - 'CWE-327: Use of a Broken or Risky Cryptographic Algorithm'
+    - 'CWE-328: Use of Weak Hash'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
+    - https://nodejs.org/api/crypto.html#cryptocreatehashalgorithm-options
+    technology:
+    - nodejs
+    - crypto

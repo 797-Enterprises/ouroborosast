@@ -1,0 +1,51 @@
+rules:
+- id: ouroborosast.prometheus-metrics-exposed-in-response
+  mode: taint
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'Prometheus registry output (`register.metrics()`) is written directly to an HTTP response.
+    If this route is not protected by authentication or a network restriction, any remote client can read
+    internal process, version and business metrics, which is useful for reconnaissance. Serve metrics
+    only on an internal port or interface, or require authentication (for example basic auth or a bearer
+    token, or an IP allowlist) before returning the data.
+
+    '
+  metadata:
+    cwe:
+    - 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: LOW
+    references:
+    - https://cwe.mitre.org/data/definitions/200.html
+    - https://owasp.org/Top10/A01_2021-Broken_Access_Control/
+    - https://github.com/siimon/prom-client
+    technology:
+    - express
+    - prom-client
+    - nodejs
+  pattern-sources:
+  - patterns:
+    - pattern: '$REG.metrics()
+
+        '
+    - metavariable-regex:
+        metavariable: $REG
+        regex: (?i).*(register|registry).*
+  pattern-sinks:
+  - patterns:
+    - pattern: '$RES.$M($X)
+
+        '
+    - focus-metavariable: $X
+    - metavariable-regex:
+        metavariable: $RES
+        regex: ^(res|response|reply)$
+    - metavariable-regex:
+        metavariable: $M
+        regex: ^(send|end|write)$
