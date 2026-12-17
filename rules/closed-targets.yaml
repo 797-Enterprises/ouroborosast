@@ -1,0 +1,20 @@
+# Targets OuroborosAST stopped trying, managed by ouroborosast. Each entry reopens when its
+# evidence changes (new false positives or misses) or after it expires. Delete an entry to
+# make the next run try again.
+closed:
+- target: tune:javascript.express.security.audit.express-cookie-session-no-domain
+  digest: 01fe9a8a733dccac
+  reason: 'proposer: not tunable - The flagged code, `session({secret, name, cookie: {path: ''/''}})`,
+    is flagged only because `domain` is absent. That is exactly what the rule is meant to detect, and
+    the upstream test (test4) requires the rule to match when `domain` is absent. The upstream test''s
+    only difference from this case is that'
+  closed_at: '2026-12-17'
+  expires_at: '2027-02-15'
+- target: tune:javascript.express.security.audit.express-cookie-session-no-expires
+  digest: 8c039f87c0af0422
+  reason: 'proposer: not tunable - The flagged code, `session({secret, name, cookie: {path: ''/''}})`,
+    is structurally the same as the upstream true positive in test6. Both are a session middleware call
+    with a cookie object that has no `expires`. The only differences are that the options are inline here
+    and held in a variable in test6,'
+  closed_at: '2026-12-17'
+  expires_at: '2027-02-15'
