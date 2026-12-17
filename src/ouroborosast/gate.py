@@ -13,7 +13,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from .codeql import CodeQLError
 from .config import HarnessConfig
+from .engines import CodeQLEngine
 from .models import Finding, TriageRecord
 from .opengrep import OpenGrep
 from .policy import PolicyEngine
@@ -66,6 +68,20 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
             snyk_error = " ".join(str(e).split())[:300]
             log.error("Snyk Code did not run: %s", snyk_error)
 
+    codeql_findings: list[Finding] = []
+    codeql_sarif: Path | None = None
+    codeql_ids: list[str] = []
+    codeql_error = ""
+    if "codeql" in cfg.scanners:
+        engine = CodeQLEngine(lambda: cfg)
+        try:
+            queries = engine.load()
+            codeql_ids = queries.ids
+            codeql_sarif, codeql_findings = engine.scan(queries, out)
+        except CodeQLError as e:
+            codeql_error = " ".join(str(e).split())[:300]
+            log.error("CodeQL did not run: %s", codeql_error)
+
     sca_issues: list[ScaIssue] = []
     sca_findings: list[Finding] = []
     sca_sarif: Path | None = None
@@ -83,7 +99,7 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
     except Exception as e:  # fail closed: a bad ledger suppresses nothing
         log.error("suppression ledger unreadable (%s); applying no suppressions", e)
         ledger, ledger_ok = Ledger(cfg.suppressions_path), False
-    everything = findings + snyk_findings
+    everything = findings + codeql_findings + snyk_findings
     applied = ledger.applicable(everything, today)
     expired = sum(1 for r in ledger.health(everything, today) if r.health == "expired")
     visible = [f for f in everything if f.key not in applied]
@@ -101,6 +117,7 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
             "counts": counts,
             "ledger_ok": ledger_ok,
             "expired": expired,
+            "codeql": {"ran": codeql_sarif is not None, "error": codeql_error} if "codeql" in cfg.scanners else None,
             "snyk_code": {"ran": snyk_sarif is not None, "error": snyk_error} if "snyk-code" in cfg.scanners else None,
             "sca": {
                 "ran": sca_sarif is not None,
@@ -126,9 +143,12 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
     }
     sarifs = [out / "opengrep-gated.sarif"]
     annotate(og_sarif, sarifs[0], findings, triage, rs.ids)
+    if codeql_sarif is not None:
+        sarifs.append(out / "codeql-gated.sarif")
+        annotate(codeql_sarif, sarifs[-1], codeql_findings, triage, codeql_ids)
     if snyk_sarif is not None:
         sarifs.append(out / "snyk-gated.sarif")
-        snyk_annotate(snyk_sarif, sarifs[1], snyk_findings, triage)
+        snyk_annotate(snyk_sarif, sarifs[-1], snyk_findings, triage)
     if sca_sarif is not None:
         sarifs.append(out / "snyk-sca-gated.sarif")
         annotate_sca(

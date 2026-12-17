@@ -21,11 +21,23 @@ forbids selling a product or service whose value derives substantially from that
 Each override's original is identified by its file name, which is the upstream rule's
 path-qualified id.
 
-Rules under `rules/custom/` and `targets/*/rules/custom/` (ids prefixed `ouroborosast.`)
+## CodeQL queries
+
+Files under `rules/codeql/overrides/` and `targets/*/rules/codeql/overrides/` are **modified versions
+of queries from [github/codeql](https://github.com/github/codeql)**, Copyright (c) GitHub, Inc., used
+under the MIT License. Each keeps the `@id` of its original. The query tests that guard tuning are
+downloaded from the same repository at run time and are not committed.
+
+The CodeQL CLI is separate software under the GitHub CodeQL Terms and Conditions, which limit free
+use to open-source code. It is downloaded only when asked for (`INSTALL_CODEQL=1`).
+
+## Harness-authored rules
+
+Rules under `rules/custom/`, `rules/codeql/custom/` and `targets/*/rules/custom/` (ids prefixed `ouroborosast.` or `ouroborosast/`)
 were authored by the harness and are not derived from upstream rules.
 
 ## Third-party tools
 
-The pinned OpenGrep, OPA and Snyk CLI binaries are downloaded and checksum-verified at run
+The pinned OpenGrep, OPA, Snyk CLI and CodeQL binaries are downloaded and checksum-verified at run
 time by `scripts/install-tools.sh`. They are not redistributed here, and each keeps its own
 license.

@@ -78,6 +78,12 @@ def match(candidates: list[Candidate], findings: list[Finding], tolerance: int) 
         cand.covered_by = covering(cand, findings, tolerance)
 
 
+def match_codeql(candidates: list[Candidate], findings: list[Finding], tolerance: int) -> None:
+    """Populate ``Candidate.covered_by_codeql`` in place."""
+    for cand in candidates:
+        cand.covered_by_codeql = covering(cand, findings, tolerance)
+
+
 def match_snyk(candidates: list[Candidate], findings: list[Finding], tolerance: int) -> None:
     """Populate ``Candidate.covered_by_snyk`` in place."""
     for cand in candidates:

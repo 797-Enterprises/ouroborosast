@@ -2,7 +2,7 @@
 # title: CI gate
 # description: |
 #   Deterministic pass/fail for pull-request scans. No model is involved: the gate runs
-#   OpenGrep (and optionally Snyk Code) with the tuned and custom rules, removes findings
+#   OpenGrep (and optionally CodeQL and Snyk Code) with the tuned and custom rules, removes findings
 #   covered by active ledger entries, and counts what is left by severity. The LLM loop
 #   improves the rules and the ledger on a schedule; the gate only consumes them.
 package ouroborosast.gate
@@ -44,6 +44,12 @@ deny contains sprintf("Snyk Open Source was requested but did not run: %s", [inp
 	input.sca != null
 	not input.sca.ran
 	not object.get(input.sca, "no_manifest", false)
+}
+
+# Fail closed: CodeQL was requested but could not run (no CLI, licence not stated, extraction failed).
+deny contains sprintf("CodeQL was requested but did not run: %s", [input.codeql.error]) if {
+	object.get(input, "codeql", null) != null
+	not input.codeql.ran
 }
 
 # Fail closed: Snyk Code was requested but could not run (auth, network, org entitlement).

@@ -17,7 +17,7 @@ renew itself.
 
 OuroborosAST puts an LLM in the tuning loop of a SAST scanner without letting it lower
 the scanner's security posture. It starts with [OpenGrep](https://github.com/opengrep/opengrep)
-and optionally adds Snyk Code, Snyk Open Source and Snyk RIFT. It reads SARIF and does
+and optionally adds CodeQL, Snyk Code, Snyk Open Source and Snyk RIFT. It reads SARIF and does
 five things with Claude:
 
 1. **Triage**: labels each finding as a true positive, a false positive or uncertain,
@@ -189,6 +189,76 @@ rift_focus = "authentication"               # optional: RIFT --focus
   A new rule counts as firing on its target if it hits any cited location.
 - **Everything downstream is unchanged:** triage, rule tuning, FN-rule authoring, the
   judge and OPA all work as they do with the LLM review.
+
+## CodeQL
+
+Add `codeql` to `scanners` and CodeQL goes through the same loop as OpenGrep: triage, tuning,
+authoring, validation, judge, OPA, ledger and gate. Each engine is measured on its own, gets its
+own proposals, and stops when its own rates converge. The run counts as converged only when both do.
+
+```toml
+scanners = ["opengrep", "codeql"]
+codeql_license = "open-source"     # or "ghas"; required, see below
+codeql_language = "javascript"     # includes TypeScript; or java, python
+```
+
+```bash
+INSTALL_CODEQL=1 ./scripts/install-tools.sh     # pinned, sha256-verified bundle (needs zstd on Linux)
+uv run ouroborosast run --target ../nodejs-goof --scanner codeql
+```
+
+**Licence.** The queries are MIT, but [GitHub's terms](https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md)
+allow free use of the CodeQL CLI only on open-source code, and in CI only when that code is hosted
+on GitHub.com. Anything else needs GitHub Advanced Security. CodeQL won't run until
+`codeql_license` says which applies.
+
+| Step | OpenGrep | CodeQL |
+|---|---|---|
+| Baseline | pinned `opengrep-rules` commit | the `security-extended` suite in the pinned bundle (`codeql_suite`) |
+| Tuned rule | `rules/overrides/<id>.yaml` | `rules/codeql/overrides/<id>.ql`, same `@id`; replaces the original's results |
+| New rule | `rules/custom/`, `ouroborosast.*` | `rules/codeql/custom/`, `ouroborosast/*` |
+| Accepted by the engine | `opengrep validate` | the query compiles; a failed compile gets up to two repair calls |
+| Upstream regression | the rule's test file must pass | the query's own tests from `github/codeql`: the tuned query must raise exactly the alerts the original does |
+| Proposal tests | `ruleid:` / `ok:` comments | the same comments; an alert on an unannotated line also fails |
+| No scoping by place | `paths` is denied | predicates such as `getFile()` or `getRelativePath()` are denied |
+
+Differences to know about:
+
+- **Time.** CodeQL compiles each new query for a minute or more before it can run, one at a time, so
+  a run with many proposals takes far longer than OpenGrep's. Lower `max_tunes_per_iteration` and
+  `max_new_rules_per_iteration` if a CI job runs out of time.
+- **Cost.** Findings from both engines are triaged, and a vulnerability both miss gets a proposal for each.
+- **Sanitizers.** There is no separate sanitizer search for CodeQL. Its tuner extends the query's
+  `Sanitizer` class directly.
+- **TypeScript** needs Node.js on `PATH`. Without it, a target or upstream test with `.ts` files can't
+  be extracted, and the check fails closed.
+- **Languages.** JavaScript is what the tests cover. Java and Python use the same path but are not
+  tested here. For Java, CodeQL may run the project's Maven or Gradle to resolve dependencies.
+- If CodeQL can't start, `run` stops before any model call. The gate fails closed.
+
+In the composite action, add `codeql` to `scanners` and set `codeql-license`. The SARIF is in the
+`sarif-codeql` output. `ouroborosast test-rules --engine codeql` tests the saved queries.
+
+## Benchmark
+
+```bash
+uv run ouroborosast benchmark benchmarks/node.toml
+```
+
+Scans each target with each engine twice, with stock rules and with the tuned ones, and scores both
+against a fixed answer key. No model calls. The report goes to `.ouroborosast/benchmark/benchmark.md`.
+
+- **Answer keys** (`benchmarks/truth/*.yaml`) hold for one pinned commit. Each place is `vulnerable`,
+  `safe`, or `hardening`: true, but dependent on deployment, such as cookie flags and rate limits.
+  Results say *Provisional* until a person signs `reviewed_by`.
+- **Nothing is guessed.** A report the key doesn't cover widens the precision range and goes to a
+  `*.pending.yaml` file to be labelled, without saying which engine reported it.
+- **Holdouts are the headline.** Tuned rules do well on the code they were written against, so
+  `tuned-on` targets are reported separately.
+- **Snyk Code** can be added, but its [terms](https://snyk.io/policies/terms-of-service) forbid
+  benchmarking with the service and treat performance-test results as Snyk's confidential information.
+  The suite won't load with it until `snyk_permission` records who approved it. Its rules can't be
+  tuned either: "tuned" there means after the ignores recorded in Snyk.
 
 ## CI gate (no LLM)
 

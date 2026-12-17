@@ -365,3 +365,23 @@ test_gate_no_manifest_warns_only if {
 	d.pass
 	count(d.warnings) == 1
 }
+
+# --- CodeQL ---------------------------------------------------------------------------------
+
+codeql_gate(state) := {
+	"counts": {"ERROR": 0}, "ledger_ok": true, "expired": 0, "sca": null, "snyk_code": null, "codeql": state,
+}
+
+test_gate_fails_closed_when_codeql_did_not_run if {
+	d := gate.decision with input as codeql_gate({"ran": false, "error": "codeql CLI not found"})
+	not d.pass
+	some r in d.reasons
+	contains(r, "CodeQL was requested but did not run: codeql CLI not found")
+}
+
+test_gate_passes_when_codeql_ran_or_was_not_requested if {
+	ran := gate.decision with input as codeql_gate({"ran": true, "error": ""})
+	ran.pass
+	off := gate.decision with input as codeql_gate(null)
+	off.pass
+}

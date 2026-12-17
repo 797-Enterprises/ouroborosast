@@ -13,6 +13,7 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 from rich.logging import RichHandler
+from rich.markup import escape
 
 from .config import HarnessConfig
 from .llm import LLM, AnthropicLLM, ClaudeCodeLLM, DryRunLLM
@@ -51,6 +52,17 @@ def _config(**overrides: Any) -> HarnessConfig:
     return HarnessConfig(**{k: v for k, v in overrides.items() if v is not None})
 
 
+def _fetch(cfg: HarnessConfig) -> None:
+    """Fetch what tuning is checked against: the pinned rules, and CodeQL's own query tests."""
+    if not cfg.fetch_baseline:
+        return
+    fetch_baseline(cfg.baseline, cfg.baseline_dir)
+    if "codeql" in cfg.scanners:
+        from .codeql import fetch_upstream_tests
+
+        fetch_upstream_tests(cfg.codeql_tests_ref, cfg.codeql_language, cfg.codeql_tests_dir)
+
+
 Target = Annotated[Path | None, typer.Option(help="Codebase to scan.")]
 Model = Annotated[str | None, typer.Option(help="Model for triage/scan/tune/author (default claude-sonnet-5-5).")]
 JudgeModel = Annotated[str | None, typer.Option(help="Model for the independent judge (default claude-opus-5-5).")]
@@ -60,10 +72,11 @@ Verbose = Annotated[bool, typer.Option("--verbose", "-v")]
 
 @app.command("fetch-rules")
 def fetch_rules(verbose: Verbose = False) -> None:
-    """Fetch the pinned upstream OpenGrep ruleset into rules/baseline."""
+    """Fetch the pinned upstream OpenGrep ruleset, and CodeQL's query tests when that scanner is on."""
     _setup_logging(verbose)
     cfg = _config()
     ref = fetch_baseline(cfg.baseline, cfg.baseline_dir)
+    _fetch(cfg)
     n = len(Ruleset.load(cfg.rules_dir, cfg.rule_categories).ids)
     console.print(f"baseline {cfg.baseline.repo}@{ref[:12]}: {n} rules")
 
@@ -79,7 +92,7 @@ def run(
     max_cost_usd: Annotated[float | None, typer.Option(help="Abort when estimated spend reaches this.")] = None,
     fail_on_unconverged: Annotated[bool, typer.Option(help="Exit 2 if rates are still above threshold.")] = False,
     scanners: Annotated[
-        list[str] | None, typer.Option("--scanner", help="Repeatable: opengrep (always), snyk-code.")
+        list[str] | None, typer.Option("--scanner", help="Repeatable: opengrep (always), codeql, snyk-code, snyk-sca.")
     ] = None,
     backend: Annotated[
         str | None, typer.Option(help="api (Anthropic API key) or claude-code (local Claude Code login).")
@@ -102,11 +115,11 @@ def run(
         backend=backend,
         scanners=sorted({"opengrep", *scanners}) if scanners else None,
     )
+    from .codeql import CodeQLError
     from .loop import Harness
     from .report import write_reports
 
-    if cfg.fetch_baseline:
-        fetch_baseline(cfg.baseline, cfg.baseline_dir)
+    _fetch(cfg)
     overrides = {
         k: v for k, v in {"fp_rate_max": cfg.fp_rate_max, "fn_rate_max": cfg.fn_rate_max}.items() if v is not None
     }
@@ -131,7 +144,11 @@ def run(
         f"backend={cfg.backend} model={cfg.model} judge={cfg.judge_model} "
         f"target={cfg.target} N={cfg.max_iterations}{mode}"
     )
-    result = asyncio.run(harness.run())
+    try:
+        result = asyncio.run(harness.run())
+    except CodeQLError as e:
+        console.print(f"[red]CodeQL could not start, nothing was run:[/] {escape(str(e))}")
+        raise typer.Exit(1) from None
     jpath, mpath = write_reports(cfg, result)
     if dry_run:
         u = llm.usage
@@ -169,7 +186,7 @@ def sup_list() -> None:
 
     cfg = _config()
     ledger = Ledger.load(cfg.suppressions_path)
-    findings = _last_run(cfg).evaluations[-1].findings if (cfg.out_dir / "run.json").is_file() else []
+    findings = _last_run(cfg).final_findings if (cfg.out_dir / "run.json").is_file() else []
     rows = ledger.health(findings, date.today())
     if not rows:
         console.print(f"ledger {cfg.suppressions_path} is empty")
@@ -190,17 +207,19 @@ def sup_propose() -> None:
 
     cfg = _config()
     result = _last_run(cfg)
-    last = result.evaluations[-1]
+    finals = [evs[-1] for evs in (result.evaluations, result.codeql_evaluations) if evs]
+    proposable = [f for ev in finals for f in ev.findings]
+    triage = {k: t for ev in finals for k, t in ev.triage.items()}
     ledger = Ledger.load(cfg.suppressions_path)
     policy = PolicyEngine(cfg.policy_dir, cfg.opa_bin, decision_log=cfg.out_dir / "decisions.jsonl")
     outcomes = propose(
-        ledger, policy, last.findings, last.triage, result.proposals, cfg.max_attempts_per_target, date.today(),
+        ledger, policy, proposable, triage, result.proposals, cfg.max_attempts_per_target, date.today(),
         evidence=f"run {result.started_at}, triage {result.settings.get('model', cfg.model)}",
     )  # fmt: skip
-    ledger.touch(last.findings)
+    ledger.touch(result.final_findings)
     ledger.save()
     result.suppression_outcomes = outcomes
-    result.ledger_status = ledger.health(last.findings, date.today())
+    result.ledger_status = ledger.health(result.final_findings, date.today())
     (cfg.out_dir / "run.json").write_text(result.model_dump_json(indent=1))
     counts: dict[str, int] = {}
     for o in outcomes:
@@ -249,7 +268,7 @@ def sup_prune(
 
     cfg = _config()
     ledger = Ledger.load(cfg.suppressions_path)
-    findings = _last_run(cfg).evaluations[-1].findings if stale else None
+    findings = _last_run(cfg).final_findings if stale else None
     dropped = prune(ledger, findings, date.today())
     ledger.save()
     for e in dropped:
@@ -261,7 +280,7 @@ def sup_prune(
 def gate(
     target: Target = None,
     scanners: Annotated[
-        list[str] | None, typer.Option("--scanner", help="Repeatable: opengrep (always), snyk-code.")
+        list[str] | None, typer.Option("--scanner", help="Repeatable: opengrep (always), codeql, snyk-code, snyk-sca.")
     ] = None,
     verbose: Verbose = False,
 ) -> None:
@@ -480,6 +499,31 @@ def compare_cmd(
     console.print(f"wrote {h} and {j}")
 
 
+@app.command("benchmark")
+def benchmark_cmd(
+    suite: Annotated[Path, typer.Argument(help="Suite TOML, e.g. benchmarks/node.toml.")],
+    work: Annotated[Path, typer.Option(help="Where checkouts, scans and the report go.")] = Path(
+        ".ouroborosast/benchmark"
+    ),
+    verbose: Verbose = False,
+) -> None:
+    """Compare engines, untuned and tuned, against labelled vulnerabilities. No LLM."""
+    from .benchmark import BenchmarkError, Suite
+    from .benchmark import run as run_benchmark
+    from .codeql import CodeQLError
+    from .snyk import SnykError
+
+    _setup_logging(verbose)
+    try:
+        report, info = run_benchmark(Suite.load(suite), _config(), work.resolve())
+    except (BenchmarkError, CodeQLError, SnykError) as e:
+        console.print(f"[red]benchmark did not run:[/] {escape(str(e))}")
+        raise typer.Exit(1) from None
+    for p in info["pending"]:
+        console.print(f"[yellow]needs labels:[/] {p}")
+    console.print(f"report: {report}")
+
+
 @app.command("render-report")
 def render_report(verbose: Verbose = False) -> None:
     """Re-render report.html/.md/.json from the last run's saved run.json (no scanning, no LLM)."""
@@ -527,10 +571,16 @@ def rules_report_cmd(
 
 
 @app.command()
-def scan(target: Target = None, verbose: Verbose = False) -> None:
-    """OpenGrep scan with the effective ruleset only (no LLM). Prints SARIF path."""
+def scan(
+    target: Target = None,
+    scanners: Annotated[
+        list[str] | None, typer.Option("--scanner", help="Repeatable: opengrep (always), codeql.")
+    ] = None,
+    verbose: Verbose = False,
+) -> None:
+    """Scan with the effective OpenGrep rules, and CodeQL queries when enabled (no LLM). Prints SARIF paths."""
     _setup_logging(verbose)
-    cfg = _config(target=target)
+    cfg = _config(target=target, scanners=sorted({"opengrep", *scanners}) if scanners else None)
     if cfg.fetch_baseline:
         fetch_baseline(cfg.baseline, cfg.baseline_dir)
     rs = Ruleset.load(cfg.rules_dir, cfg.rule_categories)
@@ -542,13 +592,30 @@ def scan(target: Target = None, verbose: Verbose = False) -> None:
 
     findings = load_findings(out, rs.ids)
     console.print(f"{len(findings)} findings from {len(rs.ids)} rules -> {out}")
+    if "codeql" in cfg.scanners:
+        from .engines import CodeQLEngine
+
+        engine = CodeQLEngine(lambda: cfg)
+        queries = engine.load()
+        sarif, found = engine.scan(queries, cfg.out_dir)
+        console.print(f"{len(found)} findings from {len(queries.ids)} CodeQL queries -> {sarif}")
 
 
 @app.command("test-rules")
-def check_rules(verbose: Verbose = False) -> None:
-    """Run OpenGrep's rule tests over rules/overrides and rules/custom (CI gate)."""
+def check_rules(
+    engine: Annotated[str, typer.Option(help="opengrep or codeql (needs the CodeQL CLI).")] = "opengrep",
+    verbose: Verbose = False,
+) -> None:
+    """Run the tests of every tuned and custom rule of one engine (CI gate)."""
     _setup_logging(verbose)
     cfg = _config()
+    if engine == "codeql":
+        _check_queries(cfg)
+        return
+    if engine != "opengrep":
+        raise typer.BadParameter("--engine must be opengrep or codeql")
+    if any(cfg.codeql_rules_dir.glob("*/*.ql")):
+        console.print("[yellow]CodeQL queries not tested here; run test-rules --engine codeql[/]")
     og = OpenGrep(cfg.opengrep_bin, cfg.opengrep_timeout_s)
     failures = 0
     for d in (cfg.overrides_dir, cfg.custom_dir):
@@ -561,6 +628,28 @@ def check_rules(verbose: Verbose = False) -> None:
             res = og.test(rule_file, tests[0])
             console.print(f"{'[green]PASS' if res.passed else '[red]FAIL'}[/] {rule_file}")
             failures += int(not res.passed)
+    if failures:
+        raise typer.Exit(1)
+
+
+def _check_queries(cfg: HarnessConfig) -> None:
+    from .codeql import QUERY_SUFFIX, CodeQL, QueryValidator, parse_query
+
+    cli = CodeQL(
+        cfg.codeql_bin, cfg.codeql_language, cfg.codeql_suite, cfg.codeql_license, cfg.codeql_timeout_s,
+        cfg.codeql_threads, cfg.codeql_ram_mb,
+    )  # fmt: skip
+    val = QueryValidator(cli, cfg.target, Path(), cfg.work_dir / "codeql", cfg.exclude)
+    failures = 0
+    for query in sorted(cfg.codeql_rules_dir.glob(f"*/*{QUERY_SUFFIX}")):
+        rule, errors = parse_query(query.read_text(encoding="utf-8"), cfg.codeql_language)
+        tests = [p for p in query.parent.glob(query.stem + ".*") if p.suffix != QUERY_SUFFIX]
+        if rule is not None and not errors and tests:
+            errors = val.test(rule, tests[0].read_text(encoding="utf-8"), tests[0].suffix).errors
+        elif not tests:
+            errors = [*errors, "no test file"]
+        console.print(f"{'[red]FAIL' if errors else '[green]PASS'}[/] {query} {escape('; '.join(errors[:3]))}")
+        failures += bool(errors)
     if failures:
         raise typer.Exit(1)
 

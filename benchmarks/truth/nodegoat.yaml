@@ -1,0 +1,349 @@
+# Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
+target: nodegoat
+commit: c5cb68a7084e4ae7dcc60e6a98768720a81841e8
+reviewed_by: ''
+labelled_by: Claude Opus 5.5 (draft)
+issues:
+- id: NG01
+  label: vulnerable
+  cwes:
+  - CWE-95
+  - CWE-94
+  path: app/routes/contributions.js
+  lines:
+  - 32
+  - 34
+  title: eval() of form fields
+  why: req.body.preTax, afterTax and roth go straight into eval().
+- id: NG02
+  label: vulnerable
+  cwes:
+  - CWE-943
+  - CWE-94
+  path: app/data/allocations-dao.js
+  lines:
+  - 77
+  - 79
+  title: NoSQL injection through $where
+  why: threshold from the query string is concatenated into server-side JavaScript.
+- id: NG03
+  label: vulnerable
+  cwes:
+  - CWE-943
+  path: app/data/user-dao.js
+  lines:
+  - 91
+  - 93
+  title: NoSQL operator injection at login
+  why: 'bodyParser.json lets userName be an object such as {$gt: ''''}.'
+- id: NG04
+  label: vulnerable
+  cwes:
+  - CWE-943
+  path: app/data/user-dao.js
+  lines:
+  - 104
+  - 106
+  title: NoSQL operator injection at sign-up
+  why: An object passes the regex checks as '[object Object]' and reaches findOne. Low impact.
+- id: NG05
+  label: vulnerable
+  cwes:
+  - CWE-601
+  path: app/routes/index.js
+  lines:
+  - 72
+  - 72
+  title: Open redirect
+  why: req.query.url is redirected to unchecked.
+- id: NG06
+  label: vulnerable
+  cwes:
+  - CWE-1333
+  path: app/routes/profile.js
+  lines:
+  - 59
+  - 61
+  title: Exponential ReDoS
+  why: /([0-9]+)+\#/ runs on bankRouting.
+- id: NG07
+  label: vulnerable
+  cwes:
+  - CWE-918
+  path: app/routes/research.js
+  lines:
+  - 15
+  - 16
+  title: SSRF
+  why: The request URL is built from req.query.url and symbol.
+- id: NG08
+  label: vulnerable
+  cwes:
+  - CWE-79
+  path: app/routes/research.js
+  lines:
+  - 25
+  - 25
+  title: XSS from the fetched page
+  why: The body of an attacker-chosen URL is written out as text/html.
+- id: NG09
+  label: vulnerable
+  cwes:
+  - CWE-117
+  path: app/routes/session.js
+  lines:
+  - 64
+  - 64
+  title: Log injection
+  why: userName is logged with line breaks intact.
+- id: NG10
+  label: vulnerable
+  cwes:
+  - CWE-384
+  path: app/routes/session.js
+  lines:
+  - 116
+  - 116
+  title: Session fixation
+  why: The session id is not regenerated at login.
+  also:
+  - - app/routes/index.js
+    - 34
+    - 34
+- id: NG11
+  label: vulnerable
+  cwes:
+  - CWE-352
+  path: server.js
+  lines:
+  - 78
+  - 102
+  title: No CSRF protection
+  why: Cookie sessions with state-changing forms; csurf is commented out.
+  also:
+  - - server.js
+    - 15
+    - 15
+- id: NG12
+  label: vulnerable
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: server.js
+  lines:
+  - 135
+  - 142
+  title: Template autoescaping turned off
+  why: User-controlled values reach these templates unescaped.
+  also:
+  - - app/views/login.html
+    - 110
+    - 110
+  - - app/views/signup.html
+    - 75
+    - 102
+  - - app/views/profile.html
+    - 41
+    - 78
+  - - app/views/benefits.html
+    - 50
+    - 57
+  - - app/views/allocations.html
+    - 35
+    - 35
+  - - app/views/layout.html
+    - 75
+    - 75
+  - - app/routes/session.js
+    - 82
+    - 98
+  - - app/routes/session.js
+    - 214
+    - 217
+  - - app/routes/session.js
+    - 249
+    - 252
+- id: NG13
+  label: vulnerable
+  cwes:
+  - CWE-256
+  - CWE-312
+  - CWE-522
+  path: app/data/user-dao.js
+  lines:
+  - 20
+  - 31
+  title: Passwords stored in plain text
+  why: The request password is saved and later compared as is.
+  also:
+  - - app/data/user-dao.js
+    - 60
+    - 61
+- id: NG14
+  label: vulnerable
+  cwes:
+  - CWE-798
+  - CWE-321
+  path: config/env/all.js
+  lines:
+  - 8
+  - 9
+  title: Hard-coded session secret and crypto key
+  why: Used in every environment.
+- id: NG15
+  label: vulnerable
+  cwes:
+  - CWE-312
+  - CWE-311
+  path: app/data/profile-dao.js
+  lines:
+  - 45
+  - 66
+  title: SSN and bank details stored in plain text
+  why: The encryption is commented out.
+- id: NG16
+  label: vulnerable
+  cwes:
+  - CWE-532
+  - CWE-312
+  path: config/config.js
+  lines:
+  - 13
+  - 13
+  title: Configuration with secrets logged at start-up
+  why: util.inspect(config) prints cookieSecret and cryptoKey.
+- id: NG17
+  label: vulnerable
+  cwes:
+  - CWE-307
+  path: app/routes/index.js
+  lines:
+  - 34
+  - 34
+  title: No brute-force limit on login
+  why: Nothing in the app slows password guessing.
+- id: NG18
+  label: vulnerable
+  cwes:
+  - CWE-1333
+  path: app/routes/session.js
+  lines:
+  - 143
+  - 143
+  title: Polynomial ReDoS in the e-mail check
+  why: /^[\S]+@[\S]+\.[\S]+$/ backtracks on long input; only the body size limits it.
+  also:
+  - - app/routes/session.js
+    - 181
+    - 181
+- id: NG30
+  label: hardening
+  cwes:
+  - CWE-522
+  - CWE-614
+  - CWE-1004
+  path: server.js
+  lines:
+  - 78
+  - 102
+  title: Session cookie flags
+  why: No secure flag, name or expiry set. httpOnly is already on by default in express-session.
+- id: NG31
+  label: hardening
+  cwes:
+  - CWE-311
+  - CWE-312
+  - CWE-319
+  path: server.js
+  lines:
+  - 78
+  - 102
+  title: Session cookie can travel over HTTP
+  why: Depends on whether TLS is terminated in front.
+- id: NG32
+  label: hardening
+  cwes:
+  - CWE-319
+  path: server.js
+  lines:
+  - 145
+  - 145
+  title: Plain HTTP server
+  why: Same.
+- id: NG33
+  label: hardening
+  cwes:
+  - CWE-798
+  path: config/env/development.js
+  lines:
+  - 6
+  - 6
+  title: ZAP API key in development config
+  why: Key for a local test tool.
+- id: NG34
+  label: hardening
+  cwes:
+  - CWE-209
+  path: app/routes/error.js
+  lines:
+  - 10
+  - 12
+  title: Error text shown to users
+  why: The message, not the stack, is rendered.
+- id: NG35
+  label: hardening
+  cwes:
+  - CWE-307
+  - CWE-770
+  path: app/routes/index.js
+  lines:
+  - 36
+  - 81
+  title: No rate limit on ordinary pages
+  why: Usually handled by a proxy.
+- id: NG50
+  label: safe
+  cwes:
+  - CWE-943
+  path: app/data/user-dao.js
+  lines:
+  - 98
+  - 100
+  title: Lookup by id
+  why: parseInt makes the value a number.
+- id: NG51
+  label: safe
+  cwes:
+  - CWE-338
+  path: app/routes/session.js
+  lines:
+  - 16
+  - 17
+  title: Math.random for demo allocations
+  why: Not security relevant.
+  also:
+  - - app/data/user-dao.js
+    - 51
+    - 53
+- id: NG52
+  label: safe
+  cwes:
+  - CWE-22
+  - CWE-73
+  path: app/routes/tutorial.js
+  lines:
+  - 33
+  - 33
+  title: Dynamic view name
+  why: page comes from a constant list.
+- id: NG53
+  label: safe
+  cwes:
+  - CWE-943
+  path: app/data/memos-dao.js
+  lines:
+  - 18
+  - 23
+  title: Insert of a user memo
+  why: insert() does not interpret query operators.

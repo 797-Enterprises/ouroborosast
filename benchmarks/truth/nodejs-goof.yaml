@@ -1,0 +1,326 @@
+# Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
+target: nodejs-goof
+commit: add14ba59e98240d9e00a235dd7d42cd61ae9912
+reviewed_by: ''
+labelled_by: Claude Opus 5.5 (draft)
+issues:
+- id: GF01
+  label: vulnerable
+  cwes:
+  - CWE-943
+  path: routes/index.js
+  lines:
+  - 52
+  - 52
+  title: NoSQL operator injection at login
+  why: 'password can be an object such as {$gt: ''''}.'
+- id: GF02
+  label: vulnerable
+  cwes:
+  - CWE-601
+  path: routes/index.js
+  lines:
+  - 74
+  - 74
+  title: Open redirect
+  why: redirectPage comes from the request body.
+- id: GF03
+  label: vulnerable
+  cwes:
+  - CWE-73
+  - CWE-94
+  - CWE-22
+  path: routes/index.js
+  lines:
+  - 120
+  - 120
+  title: Template object injection
+  why: The whole request body is the render context, so it can set layout.
+- id: GF04
+  label: vulnerable
+  cwes:
+  - CWE-78
+  path: routes/index.js
+  lines:
+  - 174
+  - 174
+  title: Command injection
+  why: A URL from the todo text goes into a shell command.
+- id: GF05
+  label: vulnerable
+  cwes:
+  - CWE-1333
+  path: routes/index.js
+  lines:
+  - 169
+  - 171
+  title: Polynomial ReDoS
+  why: Repeated prefixes make the image regex quadratic. Low impact.
+- id: GF06
+  label: vulnerable
+  cwes:
+  - CWE-22
+  path: routes/index.js
+  lines:
+  - 270
+  - 270
+  title: Zip slip
+  why: An uploaded archive is extracted with adm-zip.
+- id: GF07
+  label: vulnerable
+  cwes:
+  - CWE-338
+  - CWE-330
+  path: routes/index.js
+  lines:
+  - 330
+  - 330
+  title: Guessable admin password
+  why: Generated with Math.random.
+- id: GF08
+  label: vulnerable
+  cwes:
+  - CWE-1321
+  - CWE-915
+  - CWE-400
+  path: routes/index.js
+  lines:
+  - 360
+  - 364
+  title: Prototype pollution
+  why: req.body.message is deep-merged.
+- id: GF09
+  label: vulnerable
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/admin.ejs
+  lines:
+  - 17
+  - 17
+  title: Reflected XSS
+  why: redirectPage is printed with <%-.
+- id: GF10
+  label: vulnerable
+  cwes:
+  - CWE-94
+  - CWE-95
+  path: routes/index.js
+  lines:
+  - 313
+  - 318
+  title: Template code injection
+  why: device reaches a dust helper that evaluates it.
+  also:
+  - - views/about_new.dust
+    - 1
+    - 60
+- id: GF11
+  label: vulnerable
+  cwes:
+  - CWE-798
+  - CWE-321
+  path: app.js
+  lines:
+  - 43
+  - 43
+  title: Hard-coded session secret
+  why: '''keyboard cat''.'
+- id: GF12
+  label: vulnerable
+  cwes:
+  - CWE-798
+  path: app.js
+  lines:
+  - 83
+  - 83
+  title: Hard-coded token
+  why: A token in source.
+- id: GF13
+  label: vulnerable
+  cwes:
+  - CWE-532
+  path: app.js
+  lines:
+  - 84
+  - 84
+  title: Token written to the log
+  why: Same token.
+- id: GF14
+  label: vulnerable
+  cwes:
+  - CWE-352
+  path: app.js
+  lines:
+  - 42
+  - 46
+  title: No CSRF protection
+  why: Cookie sessions with state-changing forms.
+  also:
+  - - app.js
+    - 28
+    - 28
+- id: GF15
+  label: vulnerable
+  cwes:
+  - CWE-307
+  path: app.js
+  lines:
+  - 55
+  - 55
+  title: No brute-force limit on login
+  why: Nothing in the app slows password guessing.
+- id: GF16
+  label: vulnerable
+  cwes:
+  - CWE-532
+  path: mongoose-db.js
+  lines:
+  - 21
+  - 21
+  title: Service credentials logged
+  why: The whole Cloud Foundry environment is printed.
+- id: GF17
+  label: vulnerable
+  cwes:
+  - CWE-532
+  path: mongoose-db.js
+  lines:
+  - 43
+  - 43
+  title: Connection string logged
+  why: It can carry a password.
+- id: GF18
+  label: vulnerable
+  cwes:
+  - CWE-798
+  path: mongoose-db.js
+  lines:
+  - 52
+  - 52
+  title: Hard-coded admin password
+  why: Seeded at start-up.
+- id: GF19
+  label: vulnerable
+  cwes:
+  - CWE-256
+  - CWE-522
+  path: mongoose-db.js
+  lines:
+  - 12
+  - 15
+  title: Passwords stored in plain text
+  why: Saved and queried as is.
+- id: GF20
+  label: vulnerable
+  cwes:
+  - CWE-798
+  path: typeorm-db.js
+  lines:
+  - 11
+  - 12
+  title: Hard-coded database credentials
+  why: root / root.
+- id: GF30
+  label: hardening
+  cwes:
+  - CWE-522
+  - CWE-614
+  - CWE-1004
+  path: app.js
+  lines:
+  - 42
+  - 46
+  title: Session cookie flags
+  why: No secure flag or expiry set.
+- id: GF31
+  label: hardening
+  cwes:
+  - CWE-311
+  - CWE-312
+  - CWE-319
+  path: app.js
+  lines:
+  - 42
+  - 46
+  title: Session cookie can travel over HTTP
+  why: Depends on whether TLS is terminated in front.
+- id: GF32
+  label: hardening
+  cwes:
+  - CWE-307
+  - CWE-770
+  path: app.js
+  lines:
+  - 52
+  - 69
+  title: No rate limit on ordinary pages
+  why: Usually handled by a proxy.
+- id: GF33
+  label: hardening
+  cwes:
+  - CWE-117
+  path: routes/index.js
+  lines:
+  - 284
+  - 294
+  title: Uploaded text in the log
+  why: Already split on line feeds, so only carriage returns and control characters get through.
+- id: GF50
+  label: safe
+  cwes:
+  - CWE-117
+  path: routes/index.js
+  lines:
+  - 71
+  - 71
+  title: Log of a validated user name
+  why: isEmail has rejected line breaks.
+- id: GF51
+  label: safe
+  cwes:
+  - CWE-117
+  path: routes/index.js
+  lines:
+  - 172
+  - 172
+  title: Log of a matched URL
+  why: The regex dot never matches a line break.
+- id: GF52
+  label: safe
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: routes/index.js
+  lines:
+  - 345
+  - 345
+  title: Chat messages returned
+  why: res.send of an array answers as application/json.
+- id: GF53
+  label: safe
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/index.ejs
+  lines:
+  - 20
+  - 20
+  title: Todo rendered as markdown
+  why: marked runs with sanitize on. Bypasses in old versions are a dependency issue.
+- id: GF54
+  label: safe
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/layout.ejs
+  lines:
+  - 12
+  - 12
+  title: Layout body
+  why: Already rendered by the inner template.
+  also:
+  - - views/layout.hbs
+    - 12
+    - 12

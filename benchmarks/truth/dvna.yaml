@@ -1,0 +1,266 @@
+# Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
+target: dvna
+commit: 9ba473add536f66ac9007966acb2a775dd31277a
+reviewed_by: ''
+labelled_by: Claude Opus 5.5 (draft)
+issues:
+- id: DV01
+  label: vulnerable
+  cwes:
+  - CWE-89
+  path: core/appHandler.js
+  lines:
+  - 10
+  - 13
+  title: SQL injection
+  why: req.body.login is concatenated into the query.
+- id: DV02
+  label: vulnerable
+  cwes:
+  - CWE-78
+  path: core/appHandler.js
+  lines:
+  - 39
+  - 39
+  title: Command injection
+  why: req.body.address is concatenated into a shell command.
+- id: DV03
+  label: vulnerable
+  cwes:
+  - CWE-601
+  path: core/appHandler.js
+  lines:
+  - 188
+  - 188
+  title: Open redirect
+  why: req.query.url is redirected to unchecked.
+- id: DV04
+  label: vulnerable
+  cwes:
+  - CWE-94
+  - CWE-95
+  path: core/appHandler.js
+  lines:
+  - 197
+  - 197
+  title: Expression injection
+  why: mathjs.eval runs a user expression.
+- id: DV05
+  label: vulnerable
+  cwes:
+  - CWE-502
+  - CWE-94
+  path: core/appHandler.js
+  lines:
+  - 218
+  - 218
+  title: Unsafe deserialization
+  why: node-serialize revives functions from an uploaded file.
+- id: DV06
+  label: vulnerable
+  cwes:
+  - CWE-611
+  path: core/appHandler.js
+  lines:
+  - 235
+  - 235
+  title: XXE
+  why: noent:true expands entities in an uploaded XML file.
+- id: DV07
+  label: vulnerable
+  cwes:
+  - CWE-640
+  - CWE-327
+  - CWE-330
+  path: core/authHandler.js
+  lines:
+  - 49
+  - 49
+  title: Guessable password-reset token
+  why: The token is md5(login).
+  also:
+  - - core/authHandler.js
+    - 78
+    - 78
+- id: DV08
+  label: vulnerable
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/app/products.ejs
+  lines:
+  - 20
+  - 20
+  title: Reflected XSS
+  why: searchTerm is printed with <%-.
+- id: DV09
+  label: vulnerable
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/app/products.ejs
+  lines:
+  - 50
+  - 53
+  title: Stored XSS
+  why: Product name, code, tags and description are printed with <%-.
+- id: DV10
+  label: vulnerable
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/app/adminusers.ejs
+  lines:
+  - 41
+  - 42
+  title: Stored DOM XSS
+  why: User name and e-mail are assigned to innerHTML.
+- id: DV11
+  label: vulnerable
+  cwes:
+  - CWE-352
+  path: server.js
+  lines:
+  - 23
+  - 28
+  title: No CSRF protection
+  why: Cookie sessions with state-changing forms.
+  also:
+  - - server.js
+    - 11
+    - 11
+- id: DV12
+  label: vulnerable
+  cwes:
+  - CWE-798
+  - CWE-321
+  path: server.js
+  lines:
+  - 24
+  - 24
+  title: Hard-coded session secret
+  why: '''keyboard cat''.'
+- id: DV13
+  label: vulnerable
+  cwes:
+  - CWE-200
+  - CWE-201
+  path: core/appHandler.js
+  lines:
+  - 206
+  - 213
+  title: Password hashes returned by the user API
+  why: Whole user rows are sent as JSON.
+- id: DV14
+  label: vulnerable
+  cwes:
+  - CWE-307
+  path: routes/main.js
+  lines:
+  - 51
+  - 55
+  title: No brute-force limit on login
+  why: Nothing in the app slows password guessing.
+  also:
+  - - routes/main.js
+    - 65
+    - 65
+- id: DV30
+  label: hardening
+  cwes:
+  - CWE-522
+  - CWE-614
+  - CWE-1004
+  path: server.js
+  lines:
+  - 23
+  - 28
+  title: Session cookie flags
+  why: secure is false and no name or expiry is set.
+- id: DV31
+  label: hardening
+  cwes:
+  - CWE-311
+  - CWE-312
+  - CWE-319
+  path: server.js
+  lines:
+  - 23
+  - 28
+  title: Session cookie can travel over HTTP
+  why: Depends on whether TLS is terminated in front.
+- id: DV32
+  label: hardening
+  cwes:
+  - CWE-319
+  path: config/db.js
+  lines:
+  - 1
+  - 8
+  title: Database connection without TLS
+  why: Depends on the network between app and database.
+- id: DV33
+  label: hardening
+  cwes:
+  - CWE-830
+  - CWE-353
+  path: views/common/head.ejs
+  lines:
+  - 1
+  - 14
+  title: Third-party scripts without integrity hashes
+  why: Defence in depth.
+- id: DV34
+  label: hardening
+  cwes:
+  - CWE-307
+  - CWE-770
+  path: routes/app.js
+  lines:
+  - 1
+  - 66
+  title: No rate limit on ordinary pages
+  why: All need a login. Usually handled by a proxy.
+- id: DV35
+  label: hardening
+  cwes:
+  - CWE-307
+  - CWE-770
+  path: routes/main.js
+  lines:
+  - 1
+  - 49
+  title: No rate limit on ordinary pages
+  why: Usually handled by a proxy.
+- id: DV50
+  label: safe
+  cwes:
+  - CWE-22
+  path: models/index.js
+  lines:
+  - 43
+  - 43
+  title: Path built from a directory listing
+  why: File names come from readdirSync on the app's own folder.
+- id: DV51
+  label: safe
+  cwes:
+  - CWE-79
+  - CWE-116
+  path: views/app/products.ejs
+  lines:
+  - 49
+  - 49
+  title: Product id printed unescaped
+  why: An auto-increment integer.
+- id: DV52
+  label: safe
+  cwes:
+  - CWE-89
+  path: core/appHandler.js
+  lines:
+  - 59
+  - 64
+  title: Sequelize search
+  why: The value is bound, not concatenated.

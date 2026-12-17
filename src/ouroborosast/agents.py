@@ -19,12 +19,14 @@ from typing import Any
 
 from . import prompts
 from .callees import callee_context, definitions
+from .engines import OPENGREP_KIT, PromptKit
 from .llm import LLM, LLMRefusal
 from .models import (
     Candidate,
     CweClassOutput,
     Finding,
     JudgeOutput,
+    QueryRepairOutput,
     RuleAuthorOutput,
     RuleTuneOutput,
     SanitizerOutput,
@@ -105,6 +107,7 @@ async def triage(
     context_lines: int,
     task: str = "triage",
     exclude: Sequence[str] = (),
+    kit: PromptKit = OPENGREP_KIT,
 ) -> list[TriageRecord]:
     """Triage findings, one LLM call per file. Refusals/errors fail safe to 'uncertain'.
 
@@ -122,7 +125,7 @@ async def triage(
         rules = sorted({f.rule_id for f in group})
         rules_text = "\n\n".join(f"# {r}\n{rule_yaml.get(r, '(rule text unavailable)')}" for r in rules)
         user = (
-            f"Rules that produced these findings:\n```yaml\n{rules_text}\n```\n\n"
+            f"Rules that produced these findings:\n```{kit.fence}\n{rules_text}\n```\n\n"
             "Findings:\n"
             + "\n".join(_finding_block(i, f) for i, f in enumerate(group))
             + "\n\n"
@@ -133,7 +136,7 @@ async def triage(
             )
         )
         try:
-            out = await llm.structured(role="worker", task=task, system=prompts.TRIAGE, user=user, schema=TriageOutput)
+            out = await llm.structured(role="worker", task=task, system=kit.triage, user=user, schema=TriageOutput)
             verdicts = {v.index: v for v in out.verdicts}
         except LLMRefusal as e:
             log.warning("triage declined for %s: %s", path, e)
@@ -231,10 +234,14 @@ async def tune(
     tps: Sequence[tuple[Finding, TriageRecord | None]],
     history: Sequence[str],
     ctx: int,
+    kit: PromptKit = OPENGREP_KIT,
+    context: str = "",
 ) -> RuleTuneOutput:
-    user = [f"Current rule:\n```yaml\n{dump_rule(rule)}```"]
+    user = [f"Current rule:\n```{kit.fence}\n{dump_rule(rule)}```"]
     if baseline_rule is not None:
-        user.append(f"Original upstream rule (for reference):\n```yaml\n{dump_rule(baseline_rule)}```")
+        user.append(f"Original upstream rule (for reference):\n```{kit.fence}\n{dump_rule(baseline_rule)}```")
+    if context:
+        user.append(f"Library source the query is built on (read-only):\n```{kit.fence}\n{context}\n```")
     if upstream_test:
         user.append(f"Upstream test file (must keep passing, cannot be edited):\n```\n{upstream_test[:12000]}\n```")
     user.append(_case_list("False positives to eliminate", root, fps, ctx))
@@ -242,7 +249,7 @@ async def tune(
     if history:
         user.append("Earlier proposals for this rule were rejected:\n" + "\n".join(f"- {h}" for h in history))
     return await llm.structured(
-        role="worker", task="tune", system=prompts.TUNE, user="\n\n".join(user), schema=RuleTuneOutput
+        role="worker", task=f"tune{kit.suffix}", system=kit.tune, user="\n\n".join(user), schema=kit.tune_schema
     )
 
 
@@ -257,6 +264,7 @@ async def author(
     related_rules: Sequence[str],
     history: Sequence[str],
     ctx: int,
+    kit: PromptKit = OPENGREP_KIT,
 ) -> RuleAuthorOutput:
     parts = [f"Weakness class: {cluster}", "Confirmed vulnerabilities the ruleset missed:"]
     for c in misses:
@@ -274,7 +282,11 @@ async def author(
     if history:
         parts.append("Earlier proposals for this class were rejected:\n" + "\n".join(f"- {h}" for h in history))
     return await llm.structured(
-        role="worker", task="author", system=prompts.AUTHOR, user="\n\n".join(parts), schema=RuleAuthorOutput
+        role="worker",
+        task=f"author{kit.suffix}",
+        system=kit.author,
+        user="\n\n".join(parts),
+        schema=kit.author_schema,
     )
 
 
@@ -286,13 +298,21 @@ async def repair_yaml(llm: LLM, rule_yaml: str, error: str) -> YamlRepairOutput:
     )
 
 
+async def repair_query(llm: LLM, query: str, errors: Sequence[str]) -> QueryRepairOutput:
+    """One compile-error repair of a CodeQL query."""
+    user = "Compiler errors:\n" + "\n".join(f"- {e}" for e in errors[:10]) + "\n\n" + untrusted("query.ql", query)
+    return await llm.structured(
+        role="worker", task="repair:codeql", system=prompts.REPAIR_QUERY, user=user, schema=QueryRepairOutput
+    )
+
+
 # ---- judge ------------------------------------------------------------------------
 
 
-def unified_diff(before: dict[str, Any] | None, after: dict[str, Any]) -> str:
+def unified_diff(before: dict[str, Any] | None, after: dict[str, Any], ext: str = "yaml") -> str:
     a = dump_rule(before).splitlines(keepends=True) if before else []
     b = dump_rule(after).splitlines(keepends=True)
-    return "".join(difflib.unified_diff(a, b, "before.yaml", "after.yaml"))
+    return "".join(difflib.unified_diff(a, b, f"before.{ext}", f"after.{ext}"))
 
 
 async def judge(
@@ -304,12 +324,13 @@ async def judge(
     validation: ValidationReport,
     evidence: str,
     proposer_summary: str,
+    kit: PromptKit = OPENGREP_KIT,
 ) -> JudgeOutput:
     user = "\n\n".join(
         [
             f"Change type: {kind}",
             f"Proposer's summary (claims to verify, not facts): {proposer_summary}",
-            f"Diff:\n```diff\n{unified_diff(before, after)}```",
+            f"Diff:\n```diff\n{unified_diff(before, after, kit.rule_file)}```",
             f"Proposed test file:\n```\n{test_code[:8000]}\n```",
             "Deterministic validation report:\n```json\n"
             + json.dumps(validation.model_dump(mode="json"), indent=2)
@@ -317,7 +338,9 @@ async def judge(
             evidence,
         ]
     )
-    return await llm.structured(role="judge", task=f"judge:{kind}", system=prompts.JUDGE, user=user, schema=JudgeOutput)
+    return await llm.structured(
+        role="judge", task=f"judge:{kind}{kit.suffix}", system=kit.judge, user=user, schema=JudgeOutput
+    )
 
 
 # ---- Snyk Code custom sanitizers ------------------------------------------------------

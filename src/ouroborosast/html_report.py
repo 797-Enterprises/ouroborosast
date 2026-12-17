@@ -143,7 +143,7 @@ def _rate_chart(evs: list[Evaluation], th: dict[str, float]) -> str:
     parts.append("</svg>")
     legend = (
         '<div class="legend"><span><i style="background:var(--s1)"></i>FP rate (share of findings that are noise)'
-        '</span><span><i style="background:var(--s2)"></i>FN rate (confirmed vulns OpenGrep misses)</span></div>'
+        '</span><span><i style="background:var(--s2)"></i>FN rate (confirmed vulns the engine misses)</span></div>'
     )
     return legend + "".join(parts)
 
@@ -291,7 +291,7 @@ def _diff(before: str | None, after: str | None) -> str:
 def _checks(v: ValidationReport | None, kind: str) -> str:
     if v is None:
         return ""
-    items: list[tuple[str, bool | None]] = [("schema", v.schema_valid), ("opengrep validate", v.opengrep_valid)]
+    items: list[tuple[str, bool | None]] = [("schema", v.schema_valid), ("engine accepts it", v.opengrep_valid)]
     if kind == "tune":
         items.append(("upstream tests", None if v.upstream_tests is None else v.upstream_tests.passed))
     items.append(("proposal tests", None if v.proposal_tests is None else v.proposal_tests.passed))
@@ -315,6 +315,8 @@ def _checks(v: ValidationReport | None, kind: str) -> str:
 def _proposal(p: ProposalRecord) -> str:
     badge = '<span class="b acc">ACCEPTED</span>' if p.accepted else '<span class="b rej">rejected</span>'
     kind = "Tune" if p.kind == "tune" else "New rule"
+    if p.engine != "opengrep":
+        kind = f"CodeQL {kind.lower()}"
     j = p.judge
     judge = ""
     if j is not None and j.rationale != "skipped":
@@ -412,6 +414,26 @@ def _ledger(result: LoopResult) -> str:
         else ""
     )
     return cand + ledger
+
+
+def _codeql(result: LoopResult, th: dict[str, float]) -> str:
+    evs = result.codeql_evaluations
+    confirmed = [c for c in result.candidates if c.confirmed]
+    groups = (
+        ("OpenGrep and CodeQL", sum(bool(c.covered_by and c.covered_by_codeql) for c in confirmed)),
+        ("OpenGrep only", sum(bool(c.covered_by and not c.covered_by_codeql) for c in confirmed)),
+        ("CodeQL only", sum(bool(c.covered_by_codeql and not c.covered_by) for c in confirmed)),
+        ("Neither", sum(not c.covered_by and not c.covered_by_codeql for c in confirmed)),
+    )
+    rows = "".join(f"<tr><td>{_e(k)}</td><td class=n>{n}</td></tr>" for k, n in groups)
+    return (
+        f"<p class=sub>Tuned separately from OpenGrep, on its own rates. Stopped: "
+        f"<code>{_e(result.engine_stops.get('codeql', result.stop_reason))}</code>. Query changes are listed with the "
+        "other rule changes.</p>"
+        f'<div class="card">{_rate_chart(evs, th)}{_metrics_table(evs)}</div>'
+        '<div class="card"><h3>Who catches the confirmed vulnerabilities</h3><table><tr><th>Reported by</th>'
+        f"<th class=n>Confirmed vulns</th></tr>{rows}</table></div>{_triage_tables(evs)}"
+    )
 
 
 def _snyk(result: LoopResult) -> str:
@@ -696,6 +718,7 @@ worker <code>{_e(st.get("model"))}</code> · judge <code>{_e(st.get("judge_model
 <h2>Rates by iteration</h2>{chart}
 <h2>What happened</h2>{_timeline(result)}
 <h2>Rule changes accepted ({len(accepted)})</h2>{"".join(_proposal(p) for p in accepted) or "<p class=sub>None.</p>"}
+{"<h2>CodeQL</h2>" + _codeql(result, th) if result.codeql_evaluations else ""}
 {"<h2>Snyk Code</h2>" + _snyk(result) if result.snyk else ""}
 {"<h2>Snyk Open Source (SCA)</h2>" + _sca(result) if result.sca else ""}
 {"<h2>Sanitizer candidates</h2>" + _sanitizers(result) if result.sanitizers or result.snyk else ""}

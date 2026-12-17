@@ -45,7 +45,7 @@ class Finding(BaseModel):
     snippet: str = ""
     severity: str = "WARNING"
     cwe: list[str] = Field(default_factory=list)
-    source: Literal["opengrep", "llm"] = "opengrep"
+    source: Literal["opengrep", "codeql", "llm"] = "opengrep"
     fingerprint: str = ""  # suppression identity; see sarif.fingerprint()
     flow: list[str] = Field(default_factory=list)  # taint flow steps "path:line" (Snyk Code)
     external_id: str = ""  # scanner's own finding id (Snyk Code: snyk/asset/finding/v1)
@@ -100,6 +100,7 @@ class Candidate(BaseModel):
     verified: TriageRecord | None = None
     covered_by: list[str] = Field(default_factory=list)  # OpenGrep finding keys
     covered_by_snyk: list[str] = Field(default_factory=list)  # Snyk Code finding keys
+    covered_by_codeql: list[str] = Field(default_factory=list)  # CodeQL finding keys
 
     @property
     def confirmed(self) -> bool:
@@ -119,7 +120,7 @@ class Candidate(BaseModel):
 
 class IterationMetrics(BaseModel):
     iteration: int
-    opengrep_findings: int
+    opengrep_findings: int  # findings of the engine being measured; the name predates CodeQL
     true_positives: int
     false_positives: int
     review: int
@@ -193,7 +194,7 @@ class ValidationReport(BaseModel):
 
     schema_valid: bool
     schema_errors: list[str] = Field(default_factory=list)
-    opengrep_valid: bool = False
+    opengrep_valid: bool = False  # the engine accepts it: `opengrep validate`, or the query compiles
     upstream_tests: TestOutcome | None = None  # baseline rule's own test file, if any
     proposal_tests: TestOutcome | None = None  # tests the LLM wrote with the proposal
     targeted_hit: bool = False  # new rule: fires on the FN it was written for
@@ -221,6 +222,7 @@ class RunEvent(BaseModel):
 
 class ProposalRecord(BaseModel):
     kind: Literal["tune", "new_rule"]
+    engine: str = "opengrep"
     iteration: int
     target: str  # rule id (tune) or CWE cluster (new rule)
     rule_id: str | None = None
@@ -305,6 +307,23 @@ class RuleAuthorOutput(BaseModel):
     test_code: str = Field("", description="Test file with `ruleid:` and `ok:` annotation comments.")
     test_file_extension: str = Field(".js")
     summary: str = ""
+
+
+class QueryTuneOutput(RuleTuneOutput):
+    rule_yaml: str = Field("", description="The complete revised CodeQL query file (.ql), metadata comment included.")
+    test_code: str = Field(
+        "", description="Source file with `ruleid:` / `ok:` annotation comments for the cases above."
+    )
+
+
+class QueryAuthorOutput(RuleAuthorOutput):
+    feasible: bool = Field(description="False if a CodeQL query cannot reasonably express the issue.")
+    rule_yaml: str = Field("", description="The complete CodeQL query file (.ql), metadata comment included.")
+    test_code: str = Field("", description="Source file with `ruleid:` and `ok:` annotation comments.")
+
+
+class QueryRepairOutput(BaseModel):
+    query: str = Field(description="The corrected CodeQL query file, complete.")
 
 
 class YamlRepairOutput(BaseModel):

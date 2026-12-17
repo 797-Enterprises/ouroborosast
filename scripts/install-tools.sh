@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install pinned, checksum-verified OpenGrep and OPA binaries into ./.tools/bin.
+# Install pinned, checksum-verified OpenGrep and OPA binaries into ./.tools/bin, plus the Snyk CLI
+# and the CodeQL bundle on request.
 # Used identically by local dev and CI so both run the same scanner and policy engine.
 set -euo pipefail
 
@@ -7,6 +8,11 @@ OPENGREP_VERSION="${OPENGREP_VERSION:-v2.1.0}"
 OPA_VERSION="${OPA_VERSION:-v1.23.0}"
 SNYK_VERSION="${SNYK_VERSION:-v1.1308.4}"
 INSTALL_SNYK="${INSTALL_SNYK:-0}"   # 1 = also install the Snyk CLI (needed for snyk-code / snyk-sca scanners)
+# 1 = also install CodeQL. By downloading it you accept GitHub's CodeQL terms: free use covers only
+# open-source code. https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md
+INSTALL_CODEQL="${INSTALL_CODEQL:-0}"
+CODEQL_VERSION="${CODEQL_VERSION:-v2.27.7}"          # keep codeql_tests_ref in config.py at the same release
+CODEQL_LANGUAGE="${CODEQL_LANGUAGE:-javascript}"     # javascript | java | python
 DEST="${TOOLS_DIR:-$(cd "$(dirname "$0")/.." && pwd)/.tools/bin}"
 
 os="$(uname -s)"
@@ -34,6 +40,11 @@ expected_sha() { # bash 3.2 compatible (macOS): no associative arrays
     snyk-linux-arm64) echo 9cf3e55e4bd216138a86a08f6d4235d5a014459cf0df7150818421fd8e044d48 ;;
     snyk-macos-arm64) echo dfb90210c5fb7d22e163b6518ed35c3634f6e5903932ef51096c3d768cac8f74 ;;
     snyk-macos) echo a5dd98a899b2843d4add974682ccb2cc2420d758edb2ac98ff17dde547ae5412 ;;
+    codeql-bundle-javascript-linux64.tar.zst) echo 89ebdf1db6e4ef18e0e7a0112e04f085b5e01b75ac5341121ce75caab654b680 ;;
+    codeql-bundle-java-linux64.tar.zst) echo 9796271edcf3707a876d7c72bd89c15b126bc95d1e0d23997bf2f3283bf7e309 ;;
+    codeql-bundle-python-linux64.tar.zst) echo b64de518545115d428d2acce0f500bf9e34e29f29f92c782863cce59e4f290e8 ;;
+    codeql-bundle-linux-arm64.tar.gz) echo aaee40ab6b257c31016322b850a069936075b45f3819c62efca9863df5e4203f ;;
+    codeql-bundle-osx64.tar.gz) echo 28d9d65c3f477c859927e6c1cc6b52ae9c8939b310876ab130e862634cdff4ad ;;
     *) echo "no pinned digest for $1" >&2; exit 1 ;;
   esac
 }
@@ -57,12 +68,44 @@ fetch() { # url asset target
   echo "ok   ${target##*/} (${asset})"
 }
 
+install_codeql() {
+  local asset root stamp tmp
+  case "${os}/${arch}" in
+    Linux/x86_64) asset="codeql-bundle-${CODEQL_LANGUAGE}-linux64.tar.zst" ;;
+    Linux/aarch64) asset="codeql-bundle-linux-arm64.tar.gz" ;; # no per-language bundle: all languages
+    Darwin/*) asset="codeql-bundle-osx64.tar.gz" ;;            # likewise
+  esac
+  stamp="$(expected_sha "${asset}")"
+  root="$(dirname "${DEST}")/codeql-dist"
+  if [[ "$(cat "${root}/.sha256" 2>/dev/null || true)" == "${stamp}" ]]; then
+    echo "ok   codeql (cached)"
+  else
+    if [[ "${asset}" == *.zst ]] && ! command -v zstd >/dev/null; then
+      echo "installing CodeQL needs zstd (apt-get install zstd)" >&2; exit 1
+    fi
+    rm -rf "${root}"; mkdir -p "${root}"
+    tmp="${root}/${asset}"
+    curl -fsSL --retry 3 -o "${tmp}" \
+      "https://github.com/github/codeql-action/releases/download/codeql-bundle-${CODEQL_VERSION}/${asset}"
+    if [[ "$(sha256 "${tmp}")" != "${stamp}" ]]; then
+      echo "checksum mismatch for ${asset}" >&2; rm -rf "${root}"; exit 1
+    fi
+    if [[ "${asset}" == *.zst ]]; then zstd -dc "${tmp}" | tar -xf - -C "${root}"; else tar -xzf "${tmp}" -C "${root}"; fi
+    rm -f "${tmp}"; echo "${stamp}" > "${root}/.sha256"
+    echo "ok   codeql (${asset})"
+  fi
+  # A wrapper, not a link: the launcher finds its bundle from its own location.
+  printf '#!/bin/sh\nexec "%s/codeql/codeql" "$@"\n' "${root}" > "${DEST}/codeql"
+  chmod 0755 "${DEST}/codeql"
+}
+
 mkdir -p "${DEST}"
 fetch "https://github.com/opengrep/opengrep/releases/download/${OPENGREP_VERSION}/${og_asset}" "${og_asset}" "${DEST}/opengrep"
 fetch "https://github.com/open-policy-agent/opa/releases/download/${OPA_VERSION}/${opa_asset}" "${opa_asset}" "${DEST}/opa"
 if [[ "${INSTALL_SNYK}" == "1" ]]; then
   fetch "https://static.snyk.io/cli/${SNYK_VERSION}/${snyk_asset}" "${snyk_asset}" "${DEST}/snyk"
 fi
+if [[ "${INSTALL_CODEQL}" == "1" ]]; then install_codeql; fi
 
 if [[ -n "${GITHUB_PATH:-}" ]]; then echo "${DEST}" >> "${GITHUB_PATH}"; fi
 echo "tools installed in ${DEST}"
