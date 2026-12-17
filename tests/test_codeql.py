@@ -380,7 +380,8 @@ def test_waiting_queries_compile_in_one_call(tmp_path: Path, monkeypatch: pytest
         release.wait(10)
         return real(batch)
 
-    monkeypatch.setattr(cli, "_compile", slow)
+    monkeypatch.setattr(cli._compiled, "work", slow)
+    monkeypatch.setattr(cli._compiled, "gather_s", 0)
     broken = stub_query("ouroborosast/b", "x", extra="BROKEN")
     # Two proposals can share an id without overwriting each other's file or errors.
     texts = [stub_query("ouroborosast/a", "x"), broken, stub_query("ouroborosast/b", "y"), QUERY]
@@ -388,13 +389,38 @@ def test_waiting_queries_compile_in_one_call(tmp_path: Path, monkeypatch: pytest
         first = pool.submit(cli.compile_errors, texts[0])
         started.wait(10)
         rest = [pool.submit(cli.compile_errors, t) for t in texts[1:]]
-        while len(cli._queue) < 3:
+        while len(cli._compiled._waiting) < 3:
             time.sleep(0.01)
         release.set()
         assert first.result() == []
         assert [bool(r.result()) for r in rest] == [True, False, False]
     assert batches == [1, 3]
     assert cli.compile_errors(broken) and batches == [1, 3]
+
+
+def test_one_failing_query_does_not_fail_its_batch() -> None:
+    def work(batch: list[str]) -> dict[str, str]:
+        if "bad" in batch:
+            raise cq.CodeQLError("bad query")
+        return {k: k.upper() for k in batch}
+
+    b = cq.Batcher(work, gather_s=0.2)
+    with ThreadPoolExecutor(3) as pool:
+        a, bad, c = (pool.submit(b.get, k) for k in ("a", "bad", "c"))
+        assert (a.result(10), c.result(10)) == ("A", "C")
+        with pytest.raises(cq.CodeQLError, match="bad query"):
+            bad.result(10)
+
+
+def test_queries_scanned_together_keep_their_own_alerts(stubbed: HarnessConfig, tmp_path: Path) -> None:
+    cli = cq.CodeQL(binary=stubbed.codeql_bin, license="open-source")
+    db = cli.create_db(stubbed.target, tmp_path / "db")
+    val = cq.QueryValidator(cli, stubbed.target, db, tmp_path / "w", [])
+    narrow = stub_query(XSS, r"res\.send\('<h1>", unless="escapeHtml")  # same id as QUERY
+    command = stub_query(CMD, r"exec\(.*req")
+    found = val._scan_target([QUERY, narrow, command])
+    assert [len(found[q]) for q in (QUERY, narrow, command)] == [2, 1, 1]
+    assert {f.rule_id for f in found[QUERY]} == {XSS}
 
 
 def test_a_query_keeps_its_file_name_everywhere(stubbed: HarnessConfig, tmp_path: Path) -> None:

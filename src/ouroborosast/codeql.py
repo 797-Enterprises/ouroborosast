@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
@@ -385,6 +385,68 @@ def _memory_share(parts: int) -> int | None:
         return None
 
 
+class Batcher[V]:
+    """Answers each key from one shared call for everything waiting at that moment, and remembers the answer.
+
+    Compiling or scanning with several queries costs little more than with one, because most of the work is
+    in the CodeQL libraries they share. One call runs at a time; keys that arrive meanwhile form the next.
+    """
+
+    def __init__(self, work: Callable[[list[str]], Mapping[str, V]], gather_s: float = 2.0) -> None:
+        self.work, self.gather_s = work, gather_s
+        self._cv = threading.Condition()
+        self._busy = False
+        self._waiting: list[str] = []
+        self._done: dict[str, V | CodeQLError] = {}
+
+    def get(self, key: str) -> V:
+        with self._cv:
+            if key not in self._done and key not in self._waiting:
+                self._waiting.append(key)
+            while key not in self._done:
+                if self._busy:
+                    self._cv.wait()
+                else:
+                    self._lead()
+            value = self._done[key]
+        if isinstance(value, CodeQLError):
+            raise value
+        return value
+
+    def _lead(self) -> None:
+        self._busy = True
+        done: dict[str, V | CodeQLError] = {}
+        batch: list[str] = []
+        try:
+            self._cv.wait(self.gather_s)  # proposals tend to arrive together
+            batch, self._waiting = self._waiting, []
+            self._cv.release()
+            try:
+                done = self._call(batch)
+            finally:
+                self._cv.acquire()
+        finally:
+            self._busy = False
+            self._done.update(done)
+            self._waiting = [k for k in batch if k not in done] + self._waiting
+            self._cv.notify_all()
+
+    def _call(self, batch: list[str]) -> dict[str, V | CodeQLError]:
+        try:
+            return dict(self.work(batch))
+        except CodeQLError as e:
+            if len(batch) == 1:
+                return {batch[0]: e}
+        # One bad query must not fail the others.
+        return {k: v for key in batch for k, v in self._call([key]).items()}
+
+    def put(self, keys: Sequence[str]) -> None:
+        """Answer these now, in one call."""
+        done = self._call(list(dict.fromkeys(keys)))
+        with self._cv:
+            self._done.update(done)
+
+
 @dataclass
 class CodeQL:
     """Thin wrapper around the CodeQL CLI.
@@ -403,11 +465,12 @@ class CodeQL:
     ram_mb: int | None = None
     _db_slots: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(2), repr=False)
     _db_locks: dict[Path, threading.Lock] = field(default_factory=dict, repr=False)
-    _cv: threading.Condition = field(default_factory=threading.Condition, repr=False)
-    _compiling: bool = field(default=False, repr=False)
-    _queue: list[str] = field(default_factory=list, repr=False)
-    _compiled: dict[str, list[str] | CodeQLError] = field(default_factory=dict, repr=False)
+    _guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _compiled: Batcher[list[str]] = field(init=False, repr=False)
     _baseline: list[Path] | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        self._compiled = Batcher(self._compile)
 
     @property
     def exe(self) -> str | None:
@@ -443,7 +506,7 @@ class CodeQL:
         return proc
 
     def _run_db(self, db: Path, *args: str) -> None:
-        with self._cv:
+        with self._guard:
             lock = self._db_locks.setdefault(db.resolve(), threading.Lock())
         with lock, self._db_slots:
             self._run(*args)
@@ -547,36 +610,11 @@ class CodeQL:
         A full compile, not ``--check-only``: optimising a data-flow query is the slow part of trying a
         proposal (over a minute), and CodeQL caches the result for the analyses that follow.
         """
-        with self._cv:
-            if text not in self._compiled and text not in self._queue:
-                self._queue.append(text)
-            while text not in self._compiled:
-                if self._compiling:
-                    self._cv.wait()
-                    continue
-                batch, self._queue, self._compiling = self._queue, [], True
-                self._cv.release()
-                done: Mapping[str, list[str] | CodeQLError] = {}
-                try:
-                    done = self._compile(batch)
-                except CodeQLError as e:
-                    done = dict.fromkeys(batch, e)
-                finally:
-                    self._cv.acquire()
-                    self._compiling = False
-                    self._compiled.update(done)
-                    self._queue = [q for q in batch if q not in done] + self._queue
-                    self._cv.notify_all()
-            result = self._compiled[text]
-        if isinstance(result, CodeQLError):
-            raise result
-        return result
+        return self._compiled.get(text)
 
     def compile_all(self, texts: Sequence[str]) -> None:
         """Compile several queries ahead of their use."""
-        done = self._compile(list(dict.fromkeys(texts)))
-        with self._cv:
-            self._compiled.update(done)
+        self._compiled.put(texts)
 
     def _compile(self, batch: Sequence[str]) -> dict[str, list[str]]:
         with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
@@ -667,6 +705,24 @@ class QueryValidator:
     baseline: Mapping[str, dict[str, Any]] = field(default_factory=dict)  # qid -> original rule
     _upstream: dict[str, tuple[Path, set[tuple[str, int]]]] = field(default_factory=dict)
     _upstream_lock: threading.Lock = field(default_factory=threading.Lock)
+    _on_target: Batcher[list[Finding]] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._on_target = Batcher(self._scan_target)
+
+    def _scan_target(self, texts: list[str]) -> dict[str, list[Finding]]:
+        """Alerts of each query on the target. Results only carry the id, so queries sharing one take turns."""
+        out: dict[str, list[Finding]] = {}
+        while rest := [t for t in texts if t not in out]:
+            turn = {str(metadata(t).get("id")): t for t in reversed(rest)}
+            with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
+                pack = self.cli.write_pack(Path(tmp) / "pack", list(turn.values()))
+                doc = self.cli.analyze(self.db, pack, Path(tmp) / "out.sarif")
+                path = Path(tmp) / "merged.sarif"
+                path.write_text(json.dumps(merge_sarif([doc], self.target, set())), encoding="utf-8")
+                found = load_findings(path, list(turn))
+            out |= {text: [f for f in found if f.rule_id == qid] for qid, text in turn.items()}
+        return out
 
     def _alerts(self, db: Path, root: Path, text: str) -> list[Finding]:
         with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
@@ -680,7 +736,7 @@ class QueryValidator:
         extra = [*self.exclude, *self.path_excludes.get(rule["id"], ())]
         return [
             f.model_copy(update={"source": "codeql"})
-            for f in self._alerts(self.db, self.target, rule["ql"])
+            for f in self._on_target.get(rule["ql"])
             if not is_excluded(Path(f.path), extra)
         ]
 
