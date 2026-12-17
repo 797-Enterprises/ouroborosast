@@ -159,8 +159,9 @@ runs:
 
     # A compiled query takes a minute or more to build and a few KB to keep.
     - name: Restore compiled CodeQL queries
+      id: codeql-cache
       if: steps.codeql-config.outputs.config != ''
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.codeql/compile-cache
         key: ouroborosast-codeql-2.27.7-${{ inputs.codeql-language }}-${{ inputs.mode == 'gate' && steps.codeql-config.outputs.queries || github.run_id }}
@@ -300,3 +301,12 @@ runs:
           budget) echo "::warning title=Spend cap reached::$(jq -r .stop_detail "${out}/report.json")" ;;
         esac
         exit "${rc}"
+
+    # Not left to actions/cache, which saves nothing when the job fails, as a blocking gate's does.
+    - name: Save compiled CodeQL queries
+      if: always() && steps.codeql-init.outputs.codeql-path != '' && steps.codeql-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.codeql/compile-cache
+        key: ${{ steps.codeql-cache.outputs.cache-primary-key }}
