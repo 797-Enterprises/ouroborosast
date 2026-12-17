@@ -1,0 +1,65 @@
+rules:
+- id: ouroborosast.angular-bypass-security-trust-dynamic-value
+  languages:
+  - typescript
+  - javascript
+  severity: ERROR
+  message: 'A non-constant value is passed to an Angular DomSanitizer bypassSecurityTrust* method. This
+    disables Angular''s built-in sanitization, so attacker-controlled data (route params, API responses
+    such as user feedback, product descriptions) can lead to DOM/stored XSS. Fix: bind the value as plain
+    text or let Angular sanitize it (for example [innerHTML] with an untrusted string), or sanitize it
+    with a maintained sanitizer such as DOMPurify before trusting it. Only call bypassSecurityTrust* on
+    constant, developer-authored content.
+
+    '
+  metadata:
+    cwe:
+    - 'CWE-79: Improper Neutralization of Input During Web Page Generation (''Cross-site Scripting'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    technology:
+    - angular
+    - typescript
+    references:
+    - https://angular.io/guide/security#bypass-security-apis
+    - https://owasp.org/www-community/attacks/xss/
+  pattern-either:
+  - patterns:
+    - pattern: '$SANITIZER.bypassSecurityTrustHtml($ARG)
+
+        '
+    - pattern-not: '$SANITIZER.bypassSecurityTrustHtml("...")
+
+        '
+  - patterns:
+    - pattern: '$SANITIZER.bypassSecurityTrustScript($ARG)
+
+        '
+    - pattern-not: '$SANITIZER.bypassSecurityTrustScript("...")
+
+        '
+  - patterns:
+    - pattern: '$SANITIZER.bypassSecurityTrustStyle($ARG)
+
+        '
+    - pattern-not: '$SANITIZER.bypassSecurityTrustStyle("...")
+
+        '
+  - patterns:
+    - pattern: '$SANITIZER.bypassSecurityTrustUrl($ARG)
+
+        '
+    - pattern-not: '$SANITIZER.bypassSecurityTrustUrl("...")
+
+        '
+  - patterns:
+    - pattern: '$SANITIZER.bypassSecurityTrustResourceUrl($ARG)
+
+        '
+    - pattern-not: '$SANITIZER.bypassSecurityTrustResourceUrl("...")
+
+        '

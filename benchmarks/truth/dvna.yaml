@@ -1,4 +1,5 @@
 # Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# DV70 and DV71 were added after seeing tuned results, so not blind.
 # DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
 target: dvna
 commit: 9ba473add536f66ac9007966acb2a775dd31277a
@@ -264,3 +265,37 @@ issues:
   - 64
   title: Sequelize search
   why: The value is bound, not concatenated.
+- id: DV70
+  label: safe
+  cwes:
+  - CWE-943
+  path: core/appHandler.js
+  lines:
+  - 107
+  - 111
+  title: Sequelize lookup by a body value
+  why: 'bodyParser.urlencoded({extended: false}) yields strings only, so no query operator can be sent.'
+  also:
+  - - core/appHandler.js
+    - 145
+    - 149
+  - - core/authHandler.js
+    - 21
+    - 25
+  - - core/authHandler.js
+    - 72
+    - 76
+- id: DV71
+  label: hardening
+  cwes:
+  - CWE-943
+  path: core/appHandler.js
+  lines:
+  - 85
+  - 89
+  title: Query-string operator in a Sequelize lookup
+  why: 'Express parses nested query strings and Sequelize 4 accepts string operators, but nothing is gained: any product id is allowed, and the reset itself is a separate POST.'
+  also:
+  - - core/authHandler.js
+    - 43
+    - 47

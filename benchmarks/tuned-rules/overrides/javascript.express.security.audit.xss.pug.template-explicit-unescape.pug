@@ -1,0 +1,18 @@
+doctype html
+html
+  body
+    // ruleid: template-explicit-unescape
+    p!= userInput
+    // ruleid: template-explicit-unescape
+    a(href!=url) link
+    // ruleid: template-explicit-unescape
+    h1 !{title_text}
+    script.
+      function check(splitted) {
+        // ok: template-explicit-unescape
+        if (splitted.length != 2) {
+          throw 'bad';
+        }
+      }
+    // ruleid: template-explicit-unescape
+    p!= afterScript

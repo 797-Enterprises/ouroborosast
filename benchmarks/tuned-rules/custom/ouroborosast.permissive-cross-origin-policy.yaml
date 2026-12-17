@@ -1,0 +1,42 @@
+rules:
+- id: ouroborosast.permissive-cross-origin-policy
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'Cross-origin access is too permissive. `res.jsonp()` lets any site read the response through
+    a script tag, bypassing the same-origin policy. `cors()` with default options or a wildcard/reflected
+    origin lets any origin call the API. Return plain JSON with `res.json()` and configure CORS with an
+    explicit allowlist of trusted origins.
+
+    '
+  mode: search
+  pattern-either:
+  - pattern: '$RES.jsonp(...)
+
+      '
+  - pattern: 'cors()
+
+      '
+  - pattern: 'cors({origin: ''*'', ...})
+
+      '
+  - pattern: 'cors({origin: true, ...})
+
+      '
+  metadata:
+    cwe:
+    - 'CWE-942: Permissive Cross-domain Policy with Untrusted Domains'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    technology:
+    - express
+    - cors
+    references:
+    - https://cwe.mitre.org/data/definitions/942.html
+    - https://owasp.org/www-community/attacks/CORS_OriginHeaderScrutiny
+    - https://expressjs.com/en/api.html#res.jsonp

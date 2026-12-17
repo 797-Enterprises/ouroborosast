@@ -1,0 +1,61 @@
+rules:
+- id: ouroborosast.exposure-of-entire-config-object-in-response
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'The entire object loaded from the `config` module is sent back to the client in an HTTP response.
+    This can leak internal settings, OAuth client IDs, webhook settings, and secrets or credentials stored
+    in configuration files. Return only an explicit allow-list of non-sensitive fields (for example, pick
+    specific keys with config.get) and require authentication for administrative configuration endpoints.
+
+    '
+  metadata:
+    cwe:
+    - 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://cwe.mitre.org/data/definitions/200.html
+    - https://owasp.org/Top10/A01_2021-Broken_Access_Control/
+    technology:
+    - express
+    - node-config
+  patterns:
+  - pattern-inside: '$C = require(''config'')
+
+      ...
+
+      '
+  - pattern-either:
+    - pattern: '$RES.json($C)
+
+        '
+    - pattern: '$RES.json({ $C })
+
+        '
+    - pattern: '$RES.json({ $K: $C })
+
+        '
+    - pattern: '$RES.send($C)
+
+        '
+    - pattern: '$RES.send({ $C })
+
+        '
+    - pattern: '$RES.send({ $K: $C })
+
+        '
+    - pattern: '$RES.jsonp($C)
+
+        '
+    - pattern: '$RES.jsonp({ $C })
+
+        '
+    - pattern: '$RES.jsonp({ $K: $C })
+
+        '

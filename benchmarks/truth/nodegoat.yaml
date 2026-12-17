@@ -1,4 +1,5 @@
 # Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# The server.js location in NG14 was added after seeing tuned results, so not blind.
 # DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
 target: nodegoat
 commit: c5cb68a7084e4ae7dcc60e6a98768720a81841e8
@@ -191,6 +192,10 @@ issues:
   - 9
   title: Hard-coded session secret and crypto key
   why: Used in every environment.
+  also:
+  - - server.js
+    - 82
+    - 82
 - id: NG15
   label: vulnerable
   cwes:

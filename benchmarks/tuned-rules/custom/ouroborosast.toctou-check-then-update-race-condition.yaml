@@ -1,0 +1,48 @@
+rules:
+- id: ouroborosast.toctou-check-then-update-race-condition
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'A database document is read, then a membership check on one of its array fields guards a separate
+    update call. The check and the write are not atomic, so concurrent requests can all pass the check
+    before any write lands (TOCTOU race, CWE-362). This can cause duplicate likes, votes, or redemptions
+    and inconsistent counters. Fix it by folding the check into one atomic update, for example a filter
+    such as `{ _id: id, likedBy: { $ne: user } }` combined with `$addToSet` and `$inc`, or by using a
+    transaction or unique constraint.
+
+    '
+  patterns:
+  - pattern-inside: '$DB.$C.findOne(...).then(...)
+
+      '
+  - pattern-either:
+    - pattern-inside: "if (!$ARR.includes($V)) {\n  ...\n}\n"
+    - pattern-inside: "if ($ARR.indexOf($V) === -1) {\n  ...\n}\n"
+    - pattern-inside: "if ($ARR.indexOf($V) < 0) {\n  ...\n}\n"
+  - pattern: '$DB.$C2.$M(...)
+
+      '
+  - metavariable-regex:
+      metavariable: $M
+      regex: ^(update|updateOne|updateMany|findOneAndUpdate)$
+  - pattern-not: '$DB.$C2.$M($FILTER, { $addToSet: ... }, ...)
+
+      '
+  metadata:
+    cwe:
+    - 'CWE-362: Concurrent Execution using Shared Resource with Improper Synchronization (''Race Condition'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://cwe.mitre.org/data/definitions/362.html
+    - https://www.mongodb.com/docs/manual/reference/operator/update/addToSet/
+    technology:
+    - javascript
+    - nodejs
+    - mongodb
+    - express

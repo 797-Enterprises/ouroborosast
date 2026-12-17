@@ -1,0 +1,31 @@
+rules:
+- id: ouroborosast.single-pass-regex-html-sanitizer
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'HTML tags are being removed with a single-pass regular-expression replace (`.replace(/<.../,
+    '''')`). This kind of sanitizer is non-recursive and can be bypassed with nested or crafted input
+    (for example `<<a|ascript>alert(1)</script>` collapses into a working tag after the replacement),
+    which leads to cross-site scripting. Use a maintained sanitizer library such as DOMPurify or sanitize-html
+    with a strict allow-list, and apply contextual output encoding when rendering.
+
+    '
+  metadata:
+    cwe:
+    - 'CWE-79: Improper Neutralization of Input During Web Page Generation (''Cross-site Scripting'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    references:
+    - https://owasp.org/www-community/attacks/xss/
+    - https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html
+    technology:
+    - javascript
+    - typescript
+  pattern-regex: '\.replace\(\s*/<(?:[^/\n\\]|\\.)*/[a-z]*\s*,\s*(?:''''|"")\s*\)
+
+    '

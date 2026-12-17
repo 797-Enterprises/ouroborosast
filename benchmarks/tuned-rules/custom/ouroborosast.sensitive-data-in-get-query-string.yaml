@@ -1,0 +1,35 @@
+rules:
+- id: ouroborosast.sensitive-data-in-get-query-string
+  languages:
+  - typescript
+  - javascript
+  severity: WARNING
+  message: Sensitive data (password, secret, token or API key) is placed in the URL of a GET request.
+    URLs are recorded in server and proxy logs, browser history and Referer headers, and concatenated
+    values are not URL-encoded. Send credentials in the body of a POST/PUT request over HTTPS, or in an
+    Authorization header, instead.
+  metadata:
+    cwe:
+    - 'CWE-598: Use of GET Request Method With Sensitive Query Strings'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://cwe.mitre.org/data/definitions/598.html
+    - https://owasp.org/www-community/vulnerabilities/Information_exposure_through_query_strings_in_url
+    technology:
+    - angular
+    - axios
+    - javascript
+    - typescript
+  patterns:
+  - pattern-either:
+    - pattern: '$HTTP.get($URL, ...)
+
+        '
+  - metavariable-regex:
+      metavariable: $URL
+      regex: (?is).*(password|passwd|pwd|passphrase|secret|api_?key|access_token)[\w\[\]-]*\s*[?=].*
