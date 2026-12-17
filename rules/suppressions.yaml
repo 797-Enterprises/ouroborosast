@@ -1,0 +1,36 @@
+# Suppression ledger, managed by ouroborosast. Review changes like any rule change.
+# Only `status: active` entries suppress. Approve proposed ones with
+#   ouroborosast suppressions approve <id> --by <name>
+suppressions:
+- id: sup-01fe9a8a73
+  rule_id: javascript.express.security.audit.express-cookie-session-no-domain
+  fingerprint: fp1:6d98ef36bb5de6be101b0167
+  path: app.js
+  line: 42
+  snippet: 'app.use(session({ secret: ''keyboard cat'', name: ''connect.sid'', cookie: { path: ''/'' }
+    }))'
+  status: proposed
+  justification: 'Not setting the cookie `domain` is the secure default: the cookie becomes host-only.
+    Omitting it does not create a meaningful vulnerability; the rule is an audit-style pattern.'
+  fp_reason: pattern_too_broad
+  confidence: 0.8
+  approved_by: null
+  created_at: '2026-12-17'
+  expires_at: '2027-03-17'
+  evidence: run 2026-12-17T17:36:23+00:00, triage claude-sonnet-5-5
+- id: sup-8c039f87c0
+  rule_id: javascript.express.security.audit.express-cookie-session-no-expires
+  fingerprint: fp1:3c0699e9b25771073f650c65
+  path: app.js
+  line: 42
+  snippet: 'app.use(session({ secret: ''keyboard cat'', name: ''connect.sid'', cookie: { path: ''/'' }
+    }))'
+  status: proposed
+  justification: Omitting `expires`/maxAge makes the cookie a session cookie that is deleted when the
+    browser closes, which is the safer default. No real weakness arises from it being unset.
+  fp_reason: pattern_too_broad
+  confidence: 0.8
+  approved_by: null
+  created_at: '2026-12-17'
+  expires_at: '2027-03-17'
+  evidence: run 2026-12-17T17:36:23+00:00, triage claude-sonnet-5-5
