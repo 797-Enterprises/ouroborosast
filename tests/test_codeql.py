@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
+import time
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -319,6 +323,116 @@ async def test_gate_counts_codeql_applies_the_ledger_and_fails_closed(stubbed: H
     stubbed.codeql_bin = "no-such-codeql"
     failed = run_gate(stubbed, policy)
     assert not failed.passed and any("CodeQL was requested but did not run" in r for r in failed.reasons)
+
+
+@needs_opengrep
+@needs_opa
+async def test_results_from_codeql_action_replace_our_own_scans(stubbed: HarnessConfig, tmp_path: Path) -> None:
+    """The action builds the database and runs the queries; the harness must neither repeat nor trust blindly."""
+    cli = cq.CodeQL(binary=stubbed.codeql_bin, license="open-source")
+    policy = PolicyEngine(stubbed.policy_dir, stubbed.opa_bin)
+    own = run_gate(stubbed, policy)
+
+    db = cli.create_db(stubbed.target, tmp_path / "action" / "javascript")
+    stubbed.codeql_db, stubbed.codeql_sarif = db, tmp_path / "javascript.sarif"
+    cli.analyze(db, [cli.suite_spec], stubbed.codeql_sarif)
+    (tmp_path / "calls.txt").unlink()
+    given = run_gate(stubbed, policy)
+    assert (given.total, given.blocking) == (own.total, own.blocking)
+    assert "database" not in (tmp_path / "calls.txt").read_text()
+
+    result = await _run(stubbed, FakeLLM(stubbed.target, query_tune=_tune(), query_author=_author()))
+    assert result.engine_stops["codeql"] == "converged"
+
+    # The tuned queries are saved now, and this file does not include them: not a clean result.
+    stale = run_gate(stubbed, policy)
+    assert not stale.passed and any("CodeQL was requested but did not run" in r for r in stale.reasons)
+    stubbed.codeql_sarif = tmp_path / "missing.sarif"
+    assert any("CodeQL was requested but did not run" in r for r in run_gate(stubbed, policy).reasons)
+
+
+def test_action_config_swaps_overridden_queries(tmp_path: Path) -> None:
+    cli = cq.CodeQL()
+    config = cli.write_action_config(tmp_path, [QUERY, stub_query(CMD, "exec")], ["dist"])
+    root = config.parent
+    assert root.parent == tmp_path
+    doc = yaml.safe_load(config.read_text())
+    assert doc["disable-default-queries"] and {"dist", "**/dist", root.name} <= set(doc["paths-ignore"])
+    assert doc["queries"] == [{"uses": f"./{root.name}/suite.qls"}]
+    baseline, exclude, ours = yaml.safe_load((root / "suite.qls").read_text())
+    assert baseline["import"] == "codeql-suites/javascript-security-extended.qls"
+    assert exclude == {"exclude": {"id": [XSS, CMD]}} and ours == {"queries": "."}
+    assert {p.name for p in root.glob("*.ql")} == {"js_reflected-xss.ql", "ouroborosast_exec-from-request.ql"}
+
+    sub = tmp_path / "_target"
+    nested = yaml.safe_load(cli.write_action_config(sub, [], workspace=tmp_path).read_text())
+    assert nested["queries"] == [{"uses": f"./_target/{root.name}/suite.qls"}]
+
+    cli.write_action_config(tmp_path, [])
+    assert yaml.safe_load((root / "suite.qls").read_text()) == [baseline]
+
+
+def test_waiting_queries_compile_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = cq.CodeQL(binary=stub_codeql(tmp_path, {}))
+    batches: list[int] = []
+    started, release = threading.Event(), threading.Event()
+    real = cli._compile
+
+    def slow(batch: Sequence[str]) -> dict[str, list[str]]:
+        batches.append(len(batch))
+        started.set()
+        release.wait(10)
+        return real(batch)
+
+    monkeypatch.setattr(cli._compiled, "work", slow)
+    monkeypatch.setattr(cli._compiled, "gather_s", 0)
+    broken = stub_query("ouroborosast/b", "x", extra="BROKEN")
+    # Two proposals can share an id without overwriting each other's file or errors.
+    texts = [stub_query("ouroborosast/a", "x"), broken, stub_query("ouroborosast/b", "y"), QUERY]
+    with ThreadPoolExecutor(4) as pool:
+        first = pool.submit(cli.compile_errors, texts[0])
+        started.wait(10)
+        rest = [pool.submit(cli.compile_errors, t) for t in texts[1:]]
+        while len(cli._compiled._waiting) < 3:
+            time.sleep(0.01)
+        release.set()
+        assert first.result() == []
+        assert [bool(r.result()) for r in rest] == [True, False, False]
+    assert batches == [1, 3]
+    assert cli.compile_errors(broken) and batches == [1, 3]
+
+
+def test_one_failing_query_does_not_fail_its_batch() -> None:
+    def work(batch: list[str]) -> dict[str, str]:
+        if "bad" in batch:
+            raise cq.CodeQLError("bad query")
+        return {k: k.upper() for k in batch}
+
+    b = cq.Batcher(work, gather_s=0.2)
+    with ThreadPoolExecutor(3) as pool:
+        a, bad, c = (pool.submit(b.get, k) for k in ("a", "bad", "c"))
+        assert (a.result(10), c.result(10)) == ("A", "C")
+        with pytest.raises(cq.CodeQLError, match="bad query"):
+            bad.result(10)
+
+
+def test_queries_scanned_together_keep_their_own_alerts(stubbed: HarnessConfig, tmp_path: Path) -> None:
+    cli = cq.CodeQL(binary=stubbed.codeql_bin, license="open-source")
+    db = cli.create_db(stubbed.target, tmp_path / "db")
+    val = cq.QueryValidator(cli, stubbed.target, db, tmp_path / "w", [])
+    narrow = stub_query(XSS, r"res\.send\('<h1>", unless="escapeHtml")  # same id as QUERY
+    command = stub_query(CMD, r"exec\(.*req")
+    found = val._scan_target([QUERY, narrow, command])
+    assert [len(found[q]) for q in (QUERY, narrow, command)] == [2, 1, 1]
+    assert {f.rule_id for f in found[QUERY]} == {XSS}
+
+
+def test_a_query_keeps_its_file_name_everywhere(stubbed: HarnessConfig, tmp_path: Path) -> None:
+    """The compilation cache depends on it: a new name means compiling the query again."""
+    cli = cq.CodeQL()
+    alone = cli.write_pack(tmp_path / "one", [QUERY])
+    together = cli.write_pack(tmp_path / "all", [stub_query(CMD, "exec"), QUERY])
+    assert alone[0].name == together[1].name == "js_reflected-xss.ql"
 
 
 def test_opengrep_prompts_are_untouched_by_codeql() -> None:

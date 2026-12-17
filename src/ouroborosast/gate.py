@@ -77,7 +77,7 @@ def run_gate(cfg: HarnessConfig, policy: PolicyEngine, today: date | None = None
         try:
             queries = engine.load()
             codeql_ids = queries.ids
-            codeql_sarif, codeql_findings = engine.scan(queries, out)
+            codeql_sarif, codeql_findings = engine.gate(queries, out)
         except CodeQLError as e:
             codeql_error = " ".join(str(e).split())[:300]
             log.error("CodeQL did not run: %s", codeql_error)

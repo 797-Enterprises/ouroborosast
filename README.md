@@ -224,9 +224,9 @@ on GitHub.com. Anything else needs GitHub Advanced Security. CodeQL won't run un
 
 Differences to know about:
 
-- **Time.** CodeQL compiles each new query for a minute or more before it can run, one at a time, so
-  a run with many proposals takes far longer than OpenGrep's. Lower `max_tunes_per_iteration` and
-  `max_new_rules_per_iteration` if a CI job runs out of time.
+- **Time.** CodeQL compiles each new query for a minute or more before it can run. Proposals waiting to be
+  compiled go into one call, and a query that hasn't changed is read from CodeQL's compile cache. Lower
+  `max_tunes_per_iteration` and `max_new_rules_per_iteration` if a CI job still runs out of time.
 - **Cost.** Findings from both engines are triaged, and a vulnerability both miss gets a proposal for each.
 - **Sanitizers.** There is no separate sanitizer search for CodeQL. Its tuner extends the query's
   `Sanitizer` class directly.
@@ -236,7 +236,15 @@ Differences to know about:
   tested here. For Java, CodeQL may run the project's Maven or Gradle to resolve dependencies.
 - If CodeQL can't start, `run` stops before any model call. The gate fails closed.
 
-In the composite action, add `codeql` to `scanners` and set `codeql-license`. The SARIF is in the
+In the composite action, [github/codeql-action](https://github.com/github/codeql-action) installs CodeQL,
+builds the database and runs the queries, and the compile cache is kept between runs. For the gate it runs
+the tuned queries in place of the originals. The tuning loop then uses the same CLI and database to try
+proposals, which the action has no step for. Elsewhere, `ouroborosast codeql-config` writes the same
+configuration, and `codeql_db` and `codeql_sarif` take the results.
+
+Add `codeql` to `scanners` and set `codeql-license`. If the same job also calls
+`github/codeql-action/upload-sarif`, pin it to the version `action.yml` uses (v4.39.7): that action refuses
+to run two versions in one job. The SARIF is in the
 `sarif-codeql` output. `ouroborosast test-rules --engine codeql` tests the saved queries.
 
 ## Benchmark

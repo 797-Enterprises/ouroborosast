@@ -84,6 +84,12 @@ jobs:
         run: ./scripts/install-tools.sh
         env:
           INSTALL_CODEQL: "1"
+      - name: Restore compiled queries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.codeql/compile-cache
+          key: ouroborosast-codeql-ci-${{ hashFiles('rules/codeql/**', 'tests/test_codeql.py', 'scripts/install-tools.sh') }}
+          restore-keys: ouroborosast-codeql-ci-
       - run: uv sync --frozen
       - run: uv run pytest tests/test_codeql.py
       - name: Test tuned and custom queries

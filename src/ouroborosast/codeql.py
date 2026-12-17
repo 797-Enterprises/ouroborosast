@@ -18,7 +18,8 @@ upstream test file     the query's test folder in github/codeql, run differentia
 
 A database is built once per run and the unmodified baseline suite is analysed once, since
 neither changes while rules are tuned. Each iteration then runs only the harness's own
-queries and merges the two results.
+queries and merges the two results. In GitHub Actions, github/codeql-action installs CodeQL and
+does both of those (``codeql_db``, ``codeql_sarif``); for the gate it runs the tuned queries too.
 
 Licence: the queries are MIT, but GitHub's terms for the CodeQL CLI allow free use only on
 open-source code (and in CI only when that code is hosted on GitHub.com). Everything else
@@ -35,7 +36,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
@@ -50,6 +51,7 @@ log = logging.getLogger(__name__)
 
 CUSTOM_PREFIX = "ouroborosast/"
 QUERY_SUFFIX = ".ql"
+ACTION_DIR = ".ouroborosast-codeql"  # where the configuration for github/codeql-action is written
 TERMS_URL = "https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md"
 
 TESTS_REPO = "https://github.com/github/codeql.git"
@@ -131,6 +133,12 @@ def parse_query(text: str, language: str) -> tuple[dict[str, Any] | None, list[s
         "ql": text if text.endswith("\n") else text + "\n",
     }
     return rule, errors
+
+
+def query_stem(text: str) -> str:
+    """File name for a query, the same wherever it is written: CodeQL's compilation cache depends on it, and
+    a query compiled under one name is compiled again, for a minute or more, under another."""
+    return re.sub(r"[^\w\-]", "_", metadata(text).get("id", "")) or "query"
 
 
 def _code(text: str) -> str:
@@ -259,6 +267,19 @@ def _artifacts(node: Any) -> Iterable[dict[str, Any]]:
             yield from _artifacts(v)
 
 
+def read_sarif(path: Path | None) -> dict[str, Any]:
+    """Results another tool wrote; a missing or unreadable file means CodeQL did not finish."""
+    if path is None:
+        raise CodeQLError("codeql_db is set but codeql_sarif is not")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise CodeQLError(f"no usable CodeQL results at {path}: {e}") from e
+    if not isinstance(doc, dict) or not doc.get("runs"):
+        raise CodeQLError(f"no CodeQL run in {path}")
+    return doc
+
+
 def merge_sarif(
     docs: Sequence[dict[str, Any]],
     root: Path,
@@ -352,9 +373,88 @@ def check_annotations(test_code: str, rule_id: str, reported: Iterable[int]) -> 
     )
 
 
+def _ignore_globs(exclude: Sequence[str]) -> list[str]:
+    return sorted({g for e in exclude for g in (e.strip("/"), f"**/{e.strip('/')}")})
+
+
+def _memory_share(parts: int) -> int | None:
+    """This machine's memory divided by ``parts``, in MB; None where the OS does not say."""
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / parts / 2**20)
+    except (AttributeError, OSError, ValueError):  # Windows has no sysconf
+        return None
+
+
+class Batcher[V]:
+    """Answers each key from one shared call for everything waiting at that moment, and remembers the answer.
+
+    Compiling or scanning with several queries costs little more than with one, because most of the work is
+    in the CodeQL libraries they share. One call runs at a time; keys that arrive meanwhile form the next.
+    """
+
+    def __init__(self, work: Callable[[list[str]], Mapping[str, V]], gather_s: float = 2.0) -> None:
+        self.work, self.gather_s = work, gather_s
+        self._cv = threading.Condition()
+        self._busy = False
+        self._waiting: list[str] = []
+        self._done: dict[str, V | CodeQLError] = {}
+
+    def get(self, key: str) -> V:
+        with self._cv:
+            if key not in self._done and key not in self._waiting:
+                self._waiting.append(key)
+            while key not in self._done:
+                if self._busy:
+                    self._cv.wait()
+                else:
+                    self._lead()
+            value = self._done[key]
+        if isinstance(value, CodeQLError):
+            raise value
+        return value
+
+    def _lead(self) -> None:
+        self._busy = True
+        done: dict[str, V | CodeQLError] = {}
+        batch: list[str] = []
+        try:
+            self._cv.wait(self.gather_s)  # proposals tend to arrive together
+            batch, self._waiting = self._waiting, []
+            self._cv.release()
+            try:
+                done = self._call(batch)
+            finally:
+                self._cv.acquire()
+        finally:
+            self._busy = False
+            self._done.update(done)
+            self._waiting = [k for k in batch if k not in done] + self._waiting
+            self._cv.notify_all()
+
+    def _call(self, batch: list[str]) -> dict[str, V | CodeQLError]:
+        try:
+            return dict(self.work(batch))
+        except CodeQLError as e:
+            if len(batch) == 1:
+                return {batch[0]: e}
+        # One bad query must not fail the others.
+        return {k: v for key in batch for k, v in self._call([key]).items()}
+
+    def put(self, keys: Sequence[str]) -> None:
+        """Answer these now, in one call."""
+        done = self._call(list(dict.fromkeys(keys)))
+        with self._cv:
+            self._done.update(done)
+
+
 @dataclass
 class CodeQL:
-    """Thin wrapper around the CodeQL CLI. Calls are serialised: each one uses every core."""
+    """Thin wrapper around the CodeQL CLI.
+
+    Compiling is most of the time a tuning run takes, so queries waiting to be compiled go into one call,
+    which shares the work on the CodeQL libraries. At most one compile and two database commands run at
+    once: a compile alone can take 6 GB. A database takes one command at a time.
+    """
 
     binary: str = "codeql"
     language: str = "javascript"
@@ -363,9 +463,14 @@ class CodeQL:
     timeout_s: int = 3600
     threads: int = 0
     ram_mb: int | None = None
-    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    _compiled: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    _db_slots: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(2), repr=False)
+    _db_locks: dict[Path, threading.Lock] = field(default_factory=dict, repr=False)
+    _guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _compiled: Batcher[list[str]] = field(init=False, repr=False)
     _baseline: list[Path] | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        self._compiled = Batcher(self._compile)
 
     @property
     def exe(self) -> str | None:
@@ -386,13 +491,12 @@ class CodeQL:
         cmd = [exe, *args]
         log.debug("exec %s", " ".join(cmd))
         env = {k: v for k, v in os.environ.items() if not _SECRET_ENV_RE.search(k)}
-        with self._lock:
-            try:
-                proc = subprocess.run(  # noqa: S603 - fixed binary, argv list, no shell
-                    cmd, capture_output=True, text=True, timeout=self.timeout_s, check=False, env=env
-                )
-            except subprocess.TimeoutExpired as e:
-                raise CodeQLError(f"codeql {' '.join(args[:2])} timed out after {self.timeout_s}s") from e
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed binary, argv list, no shell
+                cmd, capture_output=True, text=True, timeout=self.timeout_s, check=False, env=env
+            )
+        except subprocess.TimeoutExpired as e:
+            raise CodeQLError(f"codeql {' '.join(args[:2])} timed out after {self.timeout_s}s") from e
         if proc.returncode not in ok:
             detail = f"{proc.stdout}\n{proc.stderr}".strip()  # extractor errors arrive on either stream
             hint = ""
@@ -401,8 +505,16 @@ class CodeQL:
             raise CodeQLError(f"codeql {' '.join(args[:2])} failed (rc={proc.returncode}): {hint}{detail[-1500:]}")
         return proc
 
+    def _run_db(self, db: Path, *args: str) -> None:
+        with self._guard:
+            lock = self._db_locks.setdefault(db.resolve(), threading.Lock())
+        with lock, self._db_slots:
+            self._run(*args)
+
     def _eval_args(self) -> list[str]:
-        return [f"--threads={self.threads}", *([f"--ram={self.ram_mb}"] if self.ram_mb else [])]
+        # Two database commands can run beside a compile, so each gets a fifth of memory and it gets half.
+        ram = self.ram_mb or _memory_share(5)
+        return [f"--threads={self.threads}", *([f"--ram={ram}"] if ram else [])]
 
     def version(self) -> str:
         return self._run("version", "--format=terse").stdout.strip()
@@ -434,33 +546,66 @@ class CodeQL:
         ]  # fmt: skip
         if exclude:
             cfg = db.parent / f"{db.name}-config.yml"
-            globs = sorted({g for e in exclude for g in (e.strip("/"), f"**/{e.strip('/')}")})
-            cfg.write_text(json.dumps({"paths-ignore": globs}))  # JSON is valid YAML
+            cfg.write_text(json.dumps({"paths-ignore": _ignore_globs(exclude)}))  # JSON is valid YAML
             args.append(f"--codescanning-config={cfg.resolve()}")
-        self._run(*args)
+        self._run_db(db, *args)
         return db
 
     def analyze(self, db: Path, queries: Sequence[str | Path], sarif_out: Path) -> dict[str, Any]:
         self.check_license()
         sarif_out.parent.mkdir(parents=True, exist_ok=True)
         specs = [str(q.resolve()) if isinstance(q, Path) else q for q in queries]
-        self._run(
-            "database", "analyze", str(db.resolve()), *specs, "--format=sarifv2.1.0", "--rerun",
+        self._run_db(
+            db, "database", "analyze", str(db.resolve()), *specs, "--format=sarifv2.1.0", "--rerun",
             f"--output={sarif_out.resolve()}", *self._eval_args(),
         )  # fmt: skip
         doc: dict[str, Any] = json.loads(sarif_out.read_text(encoding="utf-8"))
         return doc
 
-    def write_pack(self, dest: Path, queries: Mapping[str, str]) -> Path:
+    def write_pack(self, dest: Path, queries: Iterable[str]) -> list[Path]:
         """A query pack that resolves against the bundle alone (no registry, no lock file)."""
         if dest.exists():
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
         deps = "".join(f'  codeql/{self.language}-{kind}: "*"\n' for kind in ("all", "queries"))
         (dest / "qlpack.yml").write_text(f"name: ouroborosast/effective\nversion: 0.0.0\ndependencies:\n{deps}")
-        for stem, text in queries.items():
-            (dest / f"{stem}{QUERY_SUFFIX}").write_text(text, encoding="utf-8")
-        return dest
+        out = []
+        for text in queries:
+            out.append(dest / f"{query_stem(text)}{QUERY_SUFFIX}")
+            out[-1].write_text(text, encoding="utf-8")
+        return out
+
+    def write_action_config(
+        self, target: Path, queries: Sequence[str], exclude: Sequence[str] = (), workspace: Path | None = None
+    ) -> Path:
+        """Configuration that makes github/codeql-action run the baseline suite, with ``queries`` in place of
+        the baseline queries that share their ids. CodeQL finds the suite from ``workspace``, the folder the
+        action runs in, which is not the target when that is a subfolder."""
+        root = target / ACTION_DIR
+        self.write_pack(root, queries)
+        ids = [metadata(q)["id"] for q in queries]
+        suite: list[dict[str, Any]] = [
+            {
+                "import": f"codeql-suites/{self.language}-{self.suite}.qls",
+                "from": f"codeql/{self.language}-queries",
+            }
+        ]
+        if ids:
+            suite += [{"exclude": {"id": ids}}, {"queries": "."}]
+        (root / "suite.qls").write_text(json.dumps(suite, indent=1))  # JSON is valid YAML
+        config = root / "config.yml"
+        config.write_text(
+            json.dumps(
+                {
+                    "name": "OuroborosAST",
+                    "disable-default-queries": True,
+                    "queries": [{"uses": f"./{root.relative_to(workspace or target).as_posix()}/suite.qls"}],
+                    "paths-ignore": _ignore_globs([*exclude, ACTION_DIR]),
+                },
+                indent=1,
+            )
+        )
+        return config
 
     def compile_errors(self, text: str) -> list[str]:
         """Compiler errors for one query, empty when it compiles.
@@ -468,22 +613,33 @@ class CodeQL:
         A full compile, not ``--check-only``: optimising a data-flow query is the slow part of trying a
         proposal (over a minute), and CodeQL caches the result for the analyses that follow.
         """
-        if text not in self._compiled:
-            with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
-                pack = self.write_pack(Path(tmp) / "pack", {"candidate": text})
-                q = pack / f"candidate{QUERY_SUFFIX}"
-                proc = self._run("query", "compile", "--format=json", f"--threads={self.threads}", str(q), ok=(0, 1, 2))
-            self._compiled[text] = _compiler_messages(proc)
-        return self._compiled[text]
+        return self._compiled.get(text)
+
+    def compile_all(self, texts: Sequence[str]) -> None:
+        """Compile several queries ahead of their use."""
+        self._compiled.put(texts)
+
+    def _compile(self, batch: Sequence[str]) -> dict[str, list[str]]:
+        with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
+            # One pack each: two proposals can carry the same id, and so the same file name.
+            files = [self.write_pack(Path(tmp) / str(n), [text])[0] for n, text in enumerate(batch)]
+            args = ["--format=json", "--keep-going", f"--threads={self.threads}", *map(str, files)]
+            if ram := _memory_share(2):
+                args.insert(0, f"--ram={ram}")
+            proc = self._run("query", "compile", *args, ok=(0, 1, 2))
+            return {text: _compiler_messages(proc, f) for text, f in zip(batch, files, strict=True)}
 
 
-def _compiler_messages(proc: subprocess.CompletedProcess[str]) -> list[str]:
+def _compiler_messages(proc: subprocess.CompletedProcess[str], query: Path) -> list[str]:
     try:
         docs = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return [] if proc.returncode == 0 else [(proc.stderr or proc.stdout)[-1500:].strip() or "compilation failed"]
+    mine = [d for d in docs if Path(str(d.get("query", ""))).resolve() == query.resolve()]
+    if not mine:  # fail closed: the compiler said nothing about this query
+        return [(proc.stderr or "").strip()[-1500:] or "no compiler result for this query"]
     out = []
-    for d in docs:
+    for d in mine:
         for m in d.get("messages", []):
             if m.get("severity") == "ERROR":
                 pos = m.get("position", {})
@@ -552,11 +708,28 @@ class QueryValidator:
     baseline: Mapping[str, dict[str, Any]] = field(default_factory=dict)  # qid -> original rule
     _upstream: dict[str, tuple[Path, set[tuple[str, int]]]] = field(default_factory=dict)
     _upstream_lock: threading.Lock = field(default_factory=threading.Lock)
+    _on_target: Batcher[list[Finding]] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._on_target = Batcher(self._scan_target)
+
+    def _scan_target(self, texts: list[str]) -> dict[str, list[Finding]]:
+        """Alerts of each query on the target. Results only carry the id, so queries sharing one take turns."""
+        out: dict[str, list[Finding]] = {}
+        while rest := [t for t in texts if t not in out]:
+            turn = {str(metadata(t).get("id")): t for t in reversed(rest)}
+            with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
+                pack = self.cli.write_pack(Path(tmp) / "pack", list(turn.values()))
+                doc = self.cli.analyze(self.db, pack, Path(tmp) / "out.sarif")
+                path = Path(tmp) / "merged.sarif"
+                path.write_text(json.dumps(merge_sarif([doc], self.target, set())), encoding="utf-8")
+                found = load_findings(path, list(turn))
+            out |= {text: [f for f in found if f.rule_id == qid] for qid, text in turn.items()}
+        return out
 
     def _alerts(self, db: Path, root: Path, text: str) -> list[Finding]:
         with tempfile.TemporaryDirectory(prefix="ouroborosast-ql-") as tmp:
-            pack = self.cli.write_pack(Path(tmp) / "pack", {"candidate": text})
-            doc = self.cli.analyze(db, [pack / f"candidate{QUERY_SUFFIX}"], Path(tmp) / "out.sarif")
+            doc = self.cli.analyze(db, self.cli.write_pack(Path(tmp) / "pack", [text]), Path(tmp) / "out.sarif")
             merged = merge_sarif([doc], root, set())
             path = Path(tmp) / "merged.sarif"
             path.write_text(json.dumps(merged), encoding="utf-8")
@@ -566,7 +739,7 @@ class QueryValidator:
         extra = [*self.exclude, *self.path_excludes.get(rule["id"], ())]
         return [
             f.model_copy(update={"source": "codeql"})
-            for f in self._alerts(self.db, self.target, rule["ql"])
+            for f in self._on_target.get(rule["ql"])
             if not is_excluded(Path(f.path), extra)
         ]
 

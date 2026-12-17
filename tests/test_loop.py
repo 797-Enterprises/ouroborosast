@@ -10,9 +10,9 @@ import yaml
 
 from ouroborosast.config import HarnessConfig
 from ouroborosast.loop import Harness
-from ouroborosast.models import JudgeOutput, RuleAuthorOutput, RuleTuneOutput
+from ouroborosast.models import Finding, JudgeOutput, RuleAuthorOutput, RuleTuneOutput
 from ouroborosast.opengrep import OpenGrep
-from ouroborosast.policy import PolicyEngine
+from ouroborosast.policy import PolicyEngine, PolicyError
 from ouroborosast.rules import Ruleset
 
 from .conftest import FakeLLM, needs_opa, needs_opengrep, proposal
@@ -662,3 +662,15 @@ async def test_snyk_code_fps_become_snyk_ignore_proposals(workspace: HarnessConf
     assert (ign["finding_id"], ign["path"], ign["line"]) == ("finding-0", "app.js", 11)
     ledger = yaml.safe_load(workspace.suppressions_path.read_text()) if workspace.suppressions_path.exists() else {}
     assert not any(e["rule_id"].startswith("snyk:") for e in (ledger or {}).get("suppressions") or [])
+
+
+async def test_a_line_matched_twice_is_judged_once(workspace: HarnessConfig) -> None:
+    """Two verdicts for one key made OPA refuse the whole batch, which ended the run."""
+    harness = _harness(workspace, FakeLLM(workspace.target))
+    f = Finding(rule_id="r", path="app.js", start_line=1, end_line=1, message="m", snippet="exec(x)", severity="ERROR")
+    records = await harness._triage_with_ledger([f, f.model_copy()], {"r": ""}, 0, "OpenGrep")
+    assert [r.finding_key for r in records] == [f.key]
+
+    both = [{"key": "k", "verdict": v, "confidence": 0.9} for v in ("true_positive", "uncertain")]
+    with pytest.raises(PolicyError, match="object keys must be unique"):
+        harness.policy.classifications(both)

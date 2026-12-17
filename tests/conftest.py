@@ -346,10 +346,10 @@ elif pos[:2] == ["database", "create"]:
     db.mkdir(parents=True, exist_ok=True)
     (db / "root").write_text(opt["--source-root"])
 elif pos[:2] == ["query", "compile"]:
-    bad = "BROKEN" in pathlib.Path(pos[2]).read_text()
     msg = {"severity": "ERROR", "message": "BROKEN cannot be resolved", "position": {"line": 12, "column": 1}}
-    print(json.dumps([{"success": not bad, "messages": [msg] if bad else []}]))
-    sys.exit(2 if bad else 0)
+    bad = {q: "BROKEN" in pathlib.Path(q).read_text() for q in pos[2:]}
+    print(json.dumps([{"query": q, "success": not b, "messages": [msg] if b else []} for q, b in bad.items()]))
+    sys.exit(2 if any(bad.values()) else 0)
 elif pos[:2] == ["database", "analyze"]:
     root = pathlib.Path((pathlib.Path(pos[2]) / "root").read_text())
     rules, results = [], []

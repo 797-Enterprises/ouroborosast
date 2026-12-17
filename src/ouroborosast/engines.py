@@ -153,6 +153,11 @@ class CodeQLEngine:
         cfg = self.cfg()
         self.cli.check_license()
         version = self.cli.version()
+        if cfg.codeql_db is not None:
+            if not cfg.codeql_db.is_dir():
+                raise cq.CodeQLError(f"no CodeQL database at {cfg.codeql_db}")
+            self._state = cfg.codeql_db, cq.read_sarif(cfg.codeql_sarif)
+            return f"CodeQL {version}: using the {cfg.codeql_language} database and baseline results provided"
         db = self.cli.create_db(cfg.target, self.work / "db", cfg.exclude)
         self._state = db, self.cli.analyze(db, [self.cli.suite_spec], self.work / "baseline.sarif")
         return f"CodeQL {version}: {cfg.codeql_language} database built, {cfg.codeql_suite} suite analysed"
@@ -174,16 +179,37 @@ class CodeQLEngine:
 
     def scan(self, ruleset: Ruleset, out: Path) -> tuple[Path, list[Finding]]:
         db, baseline = self._ready()
-        cfg = self.cfg()
         own = [e for e in ruleset.entries.values() if e.origin != "baseline"]
         docs = [json.loads(json.dumps(baseline))]  # merge_sarif edits in place
         if own:
-            stems = {f"q{n}": str(e.rule["ql"]) for n, e in enumerate(sorted(own, key=lambda e: e.qid))}
-            pack = self.cli.write_pack(self.work / "effective", stems)
-            docs.append(self.cli.analyze(db, [pack], self.work / "own.sarif"))
-        merged = cq.merge_sarif(
-            docs, cfg.target.resolve(), {e.qid for e in own}, cfg.exclude, cfg.rule_path_excludes
-        )  # fmt: skip
+            queries = self.cli.write_pack(self.work / "effective", [str(e.rule["ql"]) for e in own])
+            docs.append(self.cli.analyze(db, queries, self.work / "own.sarif"))
+        return self._findings(docs, {e.qid for e in own}, ruleset, out)
+
+    def gate(self, ruleset: Ruleset, out: Path) -> tuple[Path, list[Finding]]:
+        """Like ``scan``, from results that already include the tuned queries when those are provided."""
+        cfg = self.cfg()
+        if cfg.codeql_sarif is None:
+            return self.scan(ruleset, out)
+        self.cli.check_license()
+        doc = cq.read_sarif(cfg.codeql_sarif)
+        ran = {
+            r.get("id")
+            for run in doc.get("runs", [])
+            for c in (run["tool"].get("driver", {}), *(run["tool"].get("extensions") or []))
+            for r in c.get("rules") or []
+        }
+        if missing := sorted(set(ruleset.ids) - ran):  # fail closed: a query that did not run found nothing
+            raise cq.CodeQLError(
+                f"{len(missing)} queries missing from {cfg.codeql_sarif.name}: {', '.join(missing[:5])}"
+            )
+        return self._findings([doc], set(), ruleset, out)
+
+    def _findings(
+        self, docs: list[dict[str, Any]], replaced: set[str], ruleset: Ruleset, out: Path
+    ) -> tuple[Path, list[Finding]]:
+        cfg = self.cfg()
+        merged = cq.merge_sarif(docs, cfg.target.resolve(), replaced, cfg.exclude, cfg.rule_path_excludes)
         sarif = out / "codeql.sarif"
         sarif.parent.mkdir(parents=True, exist_ok=True)
         sarif.write_text(json.dumps(merged, indent=1), encoding="utf-8")

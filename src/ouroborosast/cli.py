@@ -601,6 +601,32 @@ def scan(
         console.print(f"{len(found)} findings from {len(queries.ids)} CodeQL queries -> {sarif}")
 
 
+@app.command("codeql-config")
+def codeql_config(
+    target: Target = None,
+    tuned: Annotated[
+        bool, typer.Option(help="Include the tuned and custom queries (for `gate`). `run` needs the baseline alone.")
+    ] = False,
+    workspace: Annotated[
+        Path | None, typer.Option(help="Folder the action runs in, if the target is below it (default: the target).")
+    ] = None,
+) -> None:
+    """Write the configuration github/codeql-action needs into the target, and print its path."""
+    from .codeql import CodeQL, CodeQLError, QuerySet
+
+    cfg = _config(target=target)
+    cli = CodeQL(cfg.codeql_bin, cfg.codeql_language, cfg.codeql_suite, cfg.codeql_license)
+    try:
+        cli.check_license()
+    except CodeQLError as e:
+        console.print(f"[red]{escape(str(e))}[/]")
+        raise typer.Exit(2) from e
+    # The CLI is not installed yet, so an override whose baseline query is gone can't be recognised here.
+    own = QuerySet.load_queries(cfg.codeql_rules_dir, cfg.codeql_language, [], keep_orphans=True).own if tuned else []
+    root = workspace.resolve() if workspace else None
+    print(cli.write_action_config(cfg.target.resolve(), [str(e.rule["ql"]) for e in own], cfg.exclude, root))
+
+
 @app.command("test-rules")
 def check_rules(
     engine: Annotated[str, typer.Option(help="opengrep or codeql (needs the CodeQL CLI).")] = "opengrep",
@@ -641,6 +667,9 @@ def _check_queries(cfg: HarnessConfig) -> None:
     )  # fmt: skip
     val = QueryValidator(cli, cfg.target, Path(), cfg.work_dir / "codeql", cfg.exclude)
     failures = 0
+    texts = [q.read_text(encoding="utf-8") for q in sorted(cfg.codeql_rules_dir.glob(f"*/*{QUERY_SUFFIX}"))]
+    if texts:
+        cli.compile_all(texts)  # in one call, which is far faster than one by one
     for query in sorted(cfg.codeql_rules_dir.glob(f"*/*{QUERY_SUFFIX}")):
         rule, errors = parse_query(query.read_text(encoding="utf-8"), cfg.codeql_language)
         tests = [p for p in query.parent.glob(query.stem + ".*") if p.suffix != QUERY_SUFFIX]

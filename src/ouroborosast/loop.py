@@ -257,7 +257,8 @@ class Harness:
         """
         ledger = Ledger.load(self.cfg.suppressions_path)
         applied = ledger.applicable(findings, date.today())
-        to_triage = [f for f in findings if f.key not in applied]
+        # A rule can match one line twice. That is one finding: judged twice, it could get two verdicts.
+        to_triage = list({f.key: f for f in findings if f.key not in applied}.values())
         records = await agents.triage(
             self.llm,
             self.target,

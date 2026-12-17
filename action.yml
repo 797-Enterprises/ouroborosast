@@ -117,16 +117,13 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install pinned OpenGrep and OPA (and the Snyk CLI or CodeQL when requested)
+    - name: Install pinned OpenGrep and OPA (and the Snyk CLI when requested)
       if: inputs.mode != 'dismiss-alerts'
       shell: bash
       run: "${GITHUB_ACTION_PATH}/scripts/install-tools.sh"
       env:
         TOOLS_DIR: ${{ runner.temp }}/ouroborosast-tools
         INSTALL_SNYK: ${{ contains(inputs.scanners, 'snyk') && '1' || '0' }}
-        # Nothing is downloaded until the licence basis is stated; the harness then says what is missing.
-        INSTALL_CODEQL: ${{ contains(inputs.scanners, 'codeql') && inputs.codeql-license != '' && '1' || '0' }}
-        CODEQL_LANGUAGE: ${{ inputs.codeql-language }}
 
     - name: Set up uv
       uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -134,9 +131,85 @@ runs:
         enable-cache: true
         cache-dependency-glob: ${{ github.action_path }}/uv.lock
 
+    # github/codeql-action installs CodeQL, builds the database and runs the queries: the baseline suite
+    # for a tuning run, the tuned set for the gate. Nothing is downloaded until the licence basis is stated;
+    # the harness then says what is missing. A failure here is reported by the harness, which fails closed.
+    - name: Write the CodeQL configuration
+      id: codeql-config
+      if: inputs.mode != 'dismiss-alerts' && contains(inputs.scanners, 'codeql') && inputs.codeql-license != ''
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        OUROBOROSAST_CODEQL_LICENSE: ${{ inputs.codeql-license }}
+        OUROBOROSAST_CODEQL_LANGUAGE: ${{ inputs.codeql-language }}
+        TARGET: ${{ github.workspace }}/${{ inputs.target }}
+        RULES_DIR_INPUT: ${{ inputs.rules-dir }}
+        CONFIG_INPUT: ${{ inputs.config }}
+        TUNED: ${{ inputs.mode == 'gate' && '--tuned' || '--no-tuned' }}
+      run: |
+        set -euo pipefail
+        if [[ -n "${RULES_DIR_INPUT}" ]]; then export OUROBOROSAST_RULES_DIR="${GITHUB_WORKSPACE}/${RULES_DIR_INPUT}"; fi
+        if [[ -n "${CONFIG_INPUT}" ]]; then export OUROBOROSAST_CONFIG="${GITHUB_WORKSPACE}/${CONFIG_INPUT}"; fi
+        uv sync --frozen --no-dev
+        config="$(uv run --frozen --no-dev ouroborosast codeql-config --target "${TARGET}" --workspace "${GITHUB_WORKSPACE}" "${TUNED}")"
+        echo "config=./$(realpath --relative-to="${GITHUB_WORKSPACE}" "${config}")" >> "${GITHUB_OUTPUT}"
+        echo "dir=$(dirname "${config}")" >> "${GITHUB_OUTPUT}"
+        # What the compiled queries depend on, for the cache key.
+        echo "queries=$(cat "$(dirname "${config}")"/*.ql 2>/dev/null | sha256sum | cut -c1-16)" >> "${GITHUB_OUTPUT}"
+
+    # A compiled query takes a minute or more to build and a few KB to keep.
+    - name: Restore compiled CodeQL queries
+      id: codeql-cache
+      if: steps.codeql-config.outputs.config != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.codeql/compile-cache
+        key: ouroborosast-codeql-2.27.7-${{ inputs.codeql-language }}-${{ inputs.mode == 'gate' && steps.codeql-config.outputs.queries || github.run_id }}
+        restore-keys: ouroborosast-codeql-2.27.7-${{ inputs.codeql-language }}-
+
+    - name: Set up CodeQL
+      id: codeql-init
+      if: steps.codeql-config.outputs.config != ''
+      continue-on-error: true
+      uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      env:
+        # On a pull request the action would otherwise keep only alerts on changed lines, and the gate
+        # would count those against limits meant for the whole codebase.
+        CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
+      with:
+        # The release this action is pinned to: 2.27.7, which codeql_tests_ref in config.py and the cache
+        # key above must match.
+        tools: linked
+        languages: ${{ inputs.codeql-language }}
+        build-mode: none
+        source-root: ${{ inputs.target }}
+        config-file: ${{ steps.codeql-config.outputs.config }}
+        db-location: ${{ runner.temp }}/ouroborosast-codeql-db
+
+    - name: Run CodeQL
+      id: codeql
+      if: steps.codeql-init.outputs.codeql-path != ''
+      continue-on-error: true
+      uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      env:
+        CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
+      with:
+        # The calling workflow uploads the results once ledger suppressions are marked.
+        upload: never
+        upload-database: false
+        output: ${{ runner.temp }}/ouroborosast-codeql-results
+
+    - name: Remove the CodeQL configuration
+      if: always() && steps.codeql-config.outputs.dir != ''
+      shell: bash
+      run: rm -rf "${CONFIG_DIR}"
+      env:
+        CONFIG_DIR: ${{ steps.codeql-config.outputs.dir }}
+
     - name: Restore LLM response cache
+      id: llm-cache
       if: inputs.mode == 'tune'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # Outside the action directory: that path includes the pinned commit, and actions/cache
         # versions entries by path, so every pin bump would otherwise start from an empty cache.
@@ -156,6 +229,7 @@ runs:
         OUROBOROSAST_MAX_COST_USD: ${{ inputs.max-cost-usd }}
         CODEQL_LICENSE: ${{ inputs.codeql-license }}
         CODEQL_LANGUAGE: ${{ inputs.codeql-language }}
+        CODEQL_PATH: ${{ steps.codeql-init.outputs.codeql-path }}
         OUROBOROSAST_LLM_CACHE_DIR: ${{ runner.temp }}/ouroborosast-llm-cache
         OUROBOROSAST_FP_RATE_MAX: ${{ inputs.fp-rate-max }}
         OUROBOROSAST_FN_RATE_MAX: ${{ inputs.fn-rate-max }}
@@ -177,7 +251,12 @@ runs:
         # Only override the profile when CodeQL was asked for here.
         if [[ " ${SCANNERS} " == *" codeql "* ]]; then
           export OUROBOROSAST_CODEQL_LANGUAGE="${CODEQL_LANGUAGE}"
-          if [[ -n "${CODEQL_LICENSE}" ]]; then export OUROBOROSAST_CODEQL_LICENSE="${CODEQL_LICENSE}"; fi
+          if [[ -n "${CODEQL_LICENSE}" ]]; then
+            export OUROBOROSAST_CODEQL_LICENSE="${CODEQL_LICENSE}"
+            export OUROBOROSAST_CODEQL_BIN="${CODEQL_PATH:-codeql}"
+            export OUROBOROSAST_CODEQL_DB="${RUNNER_TEMP}/ouroborosast-codeql-db/${CODEQL_LANGUAGE}"
+            export OUROBOROSAST_CODEQL_SARIF="${RUNNER_TEMP}/ouroborosast-codeql-results/${CODEQL_LANGUAGE}.sarif"
+          fi
         fi
         if [[ -n "${RULES_DIR_INPUT}" ]]; then export OUROBOROSAST_RULES_DIR="${GITHUB_WORKSPACE}/${RULES_DIR_INPUT}"; fi
         if [[ -n "${CONFIG_INPUT}" ]]; then export OUROBOROSAST_CONFIG="${GITHUB_WORKSPACE}/${CONFIG_INPUT}"; fi
@@ -223,3 +302,21 @@ runs:
           budget) echo "::warning title=Spend cap reached::$(jq -r .stop_detail "${out}/report.json")" ;;
         esac
         exit "${rc}"
+
+    # Neither save is left to actions/cache, which saves nothing when the job fails: a blocking gate's
+    # does, and a tuning run that fails has still paid for its model responses.
+    - name: Save LLM response cache
+      if: always() && inputs.mode == 'tune' && steps.llm-cache.outputs.cache-primary-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ouroborosast-llm-cache
+        key: ${{ steps.llm-cache.outputs.cache-primary-key }}
+
+    - name: Save compiled CodeQL queries
+      if: always() && steps.codeql-init.outputs.codeql-path != '' && steps.codeql-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.codeql/compile-cache
+        key: ${{ steps.codeql-cache.outputs.cache-primary-key }}
