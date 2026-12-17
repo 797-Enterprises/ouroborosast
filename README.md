@@ -242,7 +242,9 @@ the tuned queries in place of the originals. The tuning loop then uses the same 
 proposals, which the action has no step for. Elsewhere, `ouroborosast codeql-config` writes the same
 configuration, and `codeql_db` and `codeql_sarif` take the results.
 
-Add `codeql` to `scanners` and set `codeql-license`. The SARIF is in the
+Add `codeql` to `scanners` and set `codeql-license`. If the same job also calls
+`github/codeql-action/upload-sarif`, pin it to the version `action.yml` uses (v4.39.7): that action refuses
+to run two versions in one job. The SARIF is in the
 `sarif-codeql` output. `ouroborosast test-rules --engine codeql` tests the saved queries.
 
 ## Benchmark
