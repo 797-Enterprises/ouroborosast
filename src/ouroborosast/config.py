@@ -126,6 +126,14 @@ class HarnessConfig(BaseSettings):
         description="github/codeql commit whose query tests guard tuning. Keep it at the tag of the installed CLI "
         "(this is codeql-cli/v2.27.7).",
     )
+    codeql_db: Path | None = Field(
+        None, description="Use this CodeQL database instead of building one, e.g. from github/codeql-action."
+    )
+    codeql_sarif: Path | None = Field(
+        None,
+        description="Results that go with it, instead of analysing: for `run` the baseline suite's, for `gate` "
+        "those of the configuration `codeql-config` writes, tuned queries included.",
+    )
     codeql_timeout_s: int = 3600
     codeql_threads: int = Field(0, description="Evaluator threads; 0 uses every core.")
     codeql_ram_mb: int | None = None
