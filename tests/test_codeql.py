@@ -238,6 +238,8 @@ async def test_reports_cover_codeql(stubbed: HarnessConfig) -> None:
     assert cards[XSS].origin == "override" and cards[XSS].test_passed
     assert cards[XSS].baseline_yaml == QUERY
     assert cards[CMD].origin == "custom" and cards[CMD].test_passed
+    run = json.loads((jpath.parent / "run.json").read_text())  # what the action passes: accepted queries included
+    assert all(c.why for c in collect(stubbed, run).rules)
     stubbed.codeql_bin = "no-such-codeql"  # still listed, untested, where CodeQL is missing
     assert {c.qid: c.test_passed for c in collect(stubbed).rules} == {XSS: None, CMD: None}
 

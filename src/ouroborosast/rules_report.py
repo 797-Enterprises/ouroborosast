@@ -157,8 +157,9 @@ def _accepted_by_rule(run_report: dict[str, Any] | None) -> dict[str, dict[str, 
             continue
         keys = {str(k) for k in (p.get("rule_id"), p.get("target")) if k}
         try:
-            after = yaml.safe_load(p.get("after_rule") or "") or {}
-            keys |= {str(r["id"]) for r in after.get("rules", []) if isinstance(r, dict) and "id" in r}
+            after = yaml.safe_load(p.get("after_rule") or "")
+            rules = after.get("rules") if isinstance(after, dict) else None  # a CodeQL query is not YAML
+            keys |= {str(r["id"]) for r in rules or [] if isinstance(r, dict) and "id" in r}
         except yaml.YAMLError:
             pass
         for k in keys:
