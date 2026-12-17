@@ -16,6 +16,9 @@ from ouroborosast.models import (
     CweClassOutput,
     FindingVerdictOutput,
     JudgeOutput,
+    QueryAuthorOutput,
+    QueryRepairOutput,
+    QueryTuneOutput,
     RuleAuthorOutput,
     RuleTuneOutput,
     SanitizerOutput,
@@ -37,6 +40,8 @@ def _bin(name: str) -> str | None:
 OPENGREP = _bin("opengrep")
 OPA = _bin("opa")
 needs_opengrep = pytest.mark.skipif(OPENGREP is None, reason="opengrep not installed (run scripts/install-tools.sh)")
+CODEQL = shutil.which("codeql")
+needs_codeql = pytest.mark.skipif(CODEQL is None, reason="codeql not installed (INSTALL_CODEQL=1)")
 needs_opa = pytest.mark.skipif(OPA is None, reason="opa not installed (run scripts/install-tools.sh)")
 
 _FINDING_RE = re.compile(r"^\[(\d+)\] rule=\S+ lines=(\d+)-(\d+)", re.M)
@@ -57,6 +62,9 @@ class FakeLLM:
     author: RuleAuthorOutput | None = None
     sanitizer: SanitizerOutput | None = None
     repair: str | None = None  # rule_yaml returned by the YAML repair task
+    query_tune: QueryTuneOutput | None = None
+    query_author: QueryAuthorOutput | None = None
+    query_repair: str = ""  # query returned by the CodeQL compile repair task
     judge: Callable[[str], JudgeOutput] = field(
         default=lambda _u: JudgeOutput(
             decision="approve",
@@ -141,6 +149,12 @@ class FakeLLM:
                     ),
                 ]
             out = ScanOutput(findings=findings)
+        elif schema is QueryTuneOutput:
+            out = self.query_tune or QueryTuneOutput(can_tune=False, reasoning="no fixture")
+        elif schema is QueryAuthorOutput:
+            out = self.query_author or QueryAuthorOutput(feasible=False, feasibility_reasoning="no fixture")
+        elif schema is QueryRepairOutput:
+            out = QueryRepairOutput(query=self.query_repair)
         elif schema is RuleTuneOutput:
             out = self.tune or RuleTuneOutput(can_tune=False, reasoning="no fixture")
         elif schema is RuleAuthorOutput:
@@ -289,5 +303,82 @@ def stub_snyk_test(tmp: Path, sarif: dict[str, Any] | None, rc: int = 1) -> str:
         "out = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--sarif-file-output='))\n"
         f"{write}print('stub snyk test')\nsys.exit({rc})\n"
     )
+    stub.chmod(0o755)
+    return str(stub)
+
+
+def stub_query(qid: str, match: str, unless: str = "", cwe: str = "079", extra: str = "") -> str:
+    """A query the stub CLI can run: alerts on lines matching ``match`` but not ``unless``."""
+    narrow = f'predicate unless() {{ "{unless}" }}\n' if unless else ""
+    return (
+        f"/**\n * @name Query {qid}\n * @description Finds it.\n * @kind problem\n * @problem.severity error\n"
+        f" * @security-severity 7.8\n * @id {qid}\n * @tags security\n *       external/cwe/cwe-{cwe}\n */\n"
+        f'import javascript\npredicate match() {{ "{match}" }}\n{narrow}{extra}'
+    )
+
+
+_STUB_CODEQL = '''#!/usr/bin/env python3
+"""Stands in for the CodeQL CLI: same arguments and SARIF shape, regex matching instead of QL."""
+import json, pathlib, re, sys
+from urllib.parse import quote
+
+BASE = pathlib.Path(__file__).parent / "codeql" / "javascript-queries" / "1.0.0"
+args = sys.argv[1:]
+opt = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
+pos = [a for a in args if not a.startswith("--")]
+with open(pathlib.Path(__file__).parent / "calls.txt", "a") as fh:
+    fh.write(" ".join(pos[:2]) + "\\n")
+
+
+def queries(spec):
+    p = pathlib.Path(spec)
+    if spec.startswith("codeql/"):
+        return sorted(BASE.rglob("*.ql"))
+    return [p] if p.is_file() else sorted(p.rglob("*.ql"))
+
+
+if pos[0] == "version":
+    print("9.9.9")
+elif pos[:2] == ["resolve", "queries"]:
+    print(json.dumps([str(q) for q in queries(pos[2])]))
+elif pos[:2] == ["database", "create"]:
+    db = pathlib.Path(pos[2])
+    db.mkdir(parents=True, exist_ok=True)
+    (db / "root").write_text(opt["--source-root"])
+elif pos[:2] == ["query", "compile"]:
+    bad = "BROKEN" in pathlib.Path(pos[2]).read_text()
+    msg = {"severity": "ERROR", "message": "BROKEN cannot be resolved", "position": {"line": 12, "column": 1}}
+    print(json.dumps([{"success": not bad, "messages": [msg] if bad else []}]))
+    sys.exit(2 if bad else 0)
+elif pos[:2] == ["database", "analyze"]:
+    root = pathlib.Path((pathlib.Path(pos[2]) / "root").read_text())
+    rules, results = [], []
+    for q in [q for s in pos[3:] for q in queries(s)]:
+        text = q.read_text()
+        rid = re.search(r"@id (\\S+)", text).group(1)
+        tags = ["security", *re.findall(r"external/cwe/cwe-\\d+", text)]
+        rules.append({"id": rid, "defaultConfiguration": {"level": "error"}, "properties": {"tags": tags}})
+        want = re.search(r'match\\(\\) { "(.*)" }', text).group(1)
+        unless = re.search(r'unless\\(\\) { "(.*)" }', text)
+        for f in sorted(root.rglob("*.js")):
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                if re.search(want, line) and not (unless and re.search(unless.group(1), line)):
+                    art = {"uri": quote(str(f.relative_to(root))), "uriBaseId": "%SRCROOT%", "index": 0}
+                    results.append({"ruleId": rid, "ruleIndex": len(rules) - 1, "message": {"text": "found"},
+                                    "locations": [{"physicalLocation": {"artifactLocation": art,
+                                                                        "region": {"startLine": n}}}]})
+    doc = {"runs": [{"tool": {"driver": {"name": "CodeQL", "rules": rules}}, "results": results}]}
+    pathlib.Path(opt["--output"]).write_text(json.dumps(doc))
+'''
+
+
+def stub_codeql(tmp: Path, baseline: dict[str, str]) -> str:
+    """Install the stub with ``baseline`` queries ({path under Security/: text})."""
+    for rel, text in baseline.items():
+        q = tmp / "codeql" / "javascript-queries" / "1.0.0" / "Security" / rel
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(text)
+    stub = tmp / "codeql-cli"
+    stub.write_text(_STUB_CODEQL)
     stub.chmod(0o755)
     return str(stub)

@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from .codeql import QUERY_SUFFIX, CodeQL, CodeQLError, QuerySet, QueryValidator
 from .config import HarnessConfig
 from .html_report import CSS, _diff, _e
 from .opengrep import OpenGrep
@@ -156,13 +157,38 @@ def _accepted_by_rule(run_report: dict[str, Any] | None) -> dict[str, dict[str, 
             continue
         keys = {str(k) for k in (p.get("rule_id"), p.get("target")) if k}
         try:
-            after = yaml.safe_load(p.get("after_rule") or "") or {}
-            keys |= {str(r["id"]) for r in after.get("rules", []) if isinstance(r, dict) and "id" in r}
+            after = yaml.safe_load(p.get("after_rule") or "")
+            rules = after.get("rules") if isinstance(after, dict) else None  # a CodeQL query is not YAML
+            keys |= {str(r["id"]) for r in rules or [] if isinstance(r, dict) and "id" in r}
         except yaml.YAMLError:
             pass
         for k in keys:
             out[k] = p
     return out
+
+
+def _queries(cfg: HarnessConfig, run_tests: bool) -> tuple[QuerySet, QueryValidator | None]:
+    """The harness's CodeQL queries, and a test runner when the CLI may be used.
+
+    Listing them must not need CodeQL, so without it diffs against the original are left out.
+    """
+    if not cfg.codeql_rules_dir.is_dir():
+        return QuerySet(rules_dir=cfg.codeql_rules_dir), None
+    cli = CodeQL(
+        cfg.codeql_bin, cfg.codeql_language, cfg.codeql_suite, cfg.codeql_license, cfg.codeql_timeout_s,
+        cfg.codeql_threads, cfg.codeql_ram_mb,
+    )  # fmt: skip
+    baseline: list[Path] = []
+    usable = False
+    try:
+        cli.check_license()
+        baseline = cli.baseline_queries()
+        usable = True
+    except CodeQLError as e:
+        log.warning("CodeQL queries listed without tests or diffs: %s", e)
+    qs = QuerySet.load_queries(cfg.codeql_rules_dir, cfg.codeql_language, baseline, keep_orphans=True)
+    val = QueryValidator(cli, cfg.target, Path(), cfg.work_dir / "codeql", cfg.exclude)
+    return qs, val if usable and run_tests else None
 
 
 def collect(cfg: HarnessConfig, run_report: dict[str, Any] | None = None, run_tests: bool = True) -> Catalog:
@@ -180,10 +206,14 @@ def collect(cfg: HarnessConfig, run_report: dict[str, Any] | None = None, run_te
         run_stop_reason=str((run_report or {}).get("stop_reason") or ""),
         usage=dict((run_report or {}).get("usage") or {}),
     )
-    for qid, e in sorted(rs.entries.items()):
+    queries, tester = _queries(cfg, run_tests)
+    for qid, e in [*sorted(rs.entries.items()), *sorted(queries.entries.items())]:
         if e.origin == "baseline":
             continue
-        tests = [p for p in sorted(e.file.parent.glob(e.file.stem + ".*")) if p.suffix not in RULE_SUFFIXES]
+        is_query = e.file.suffix == QUERY_SUFFIX
+        tests = [
+            p for p in sorted(e.file.parent.glob(e.file.stem + ".*")) if p.suffix not in (*RULE_SUFFIXES, QUERY_SUFFIX)
+        ]
         sans = _sanitizer_snippets(e.rule)
         base_sans = set(_sanitizer_snippets(e.baseline_rule or {}))
         card = RuleCard(
@@ -204,8 +234,12 @@ def collect(cfg: HarnessConfig, run_report: dict[str, Any] | None = None, run_te
         if tests:
             card.test_file = str(tests[0].relative_to(rules_dir))
             card.test_code = tests[0].read_text(errors="replace")
-            if og is not None:
+            res = None
+            if is_query and tester is not None:
+                res = tester.test(e.rule, card.test_code, tests[0].suffix)
+            elif not is_query and og is not None:
                 res = og.test(e.file, tests[0])
+            if res is not None:
                 card.test_passed, card.test_errors = res.passed, res.errors[:5]
         if (p := accepted.get(qid) or accepted.get(e.id)) is not None:
             judge = p.get("judge") or {}
@@ -273,6 +307,8 @@ def _change(c: Change) -> str:
 
 
 def _short(qid: str) -> str:
+    if "/" in qid:  # CodeQL ids: js/reflected-xss, ouroborosast/...
+        return qid
     return qid.rsplit(".", 1)[-1] if not qid.startswith("ouroborosast.") else qid.removeprefix("ouroborosast.")
 
 
@@ -309,7 +345,7 @@ def _rule_card(r: RuleCard) -> str:
     body = (
         f"<details><summary>Diff against upstream</summary>{_diff(r.baseline_yaml, r.yaml)}</details>"
         if r.origin == "override"
-        else f"<details><summary>Rule YAML</summary><pre>{_e(r.yaml)}</pre></details>"
+        else f"<details><summary>Rule source</summary><pre>{_e(r.yaml)}</pre></details>"
     )
     test = (
         f"<details><summary>Test file <code>{_e(r.test_file)}</code></summary><pre>{_e(r.test_code)}</pre>"

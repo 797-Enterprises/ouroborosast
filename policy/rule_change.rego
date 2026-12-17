@@ -18,9 +18,9 @@ m := input.validation.mutation
 
 # --- deterministic validation -------------------------------------------------------
 
-deny contains "rule YAML failed schema checks" if not v.schema_valid
+deny contains "rule failed schema checks" if not v.schema_valid
 
-deny contains "opengrep rejected the rule" if not v.opengrep_valid
+deny contains "the engine rejected the rule (opengrep validate, or a CodeQL compile error)" if not v.opengrep_valid
 
 deny contains "upstream regression tests no longer pass" if {
 	v.upstream_tests != null

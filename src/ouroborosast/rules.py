@@ -24,7 +24,7 @@ import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import yaml
 
@@ -60,6 +60,9 @@ def rule_hash(rule: dict[str, Any]) -> str:
 
 
 def dump_rule(rule: dict[str, Any]) -> str:
+    """Source text of a rule: YAML for OpenGrep, the query itself for CodeQL (see ``codeql``)."""
+    if "ql" in rule:
+        return str(rule["ql"])
     return yaml.safe_dump({"rules": [rule]}, sort_keys=False, allow_unicode=True, width=100)
 
 
@@ -111,6 +114,7 @@ def qualify(rel_dir: Path, rule_id: str) -> str:
 class Ruleset:
     rules_dir: Path
     entries: dict[str, RuleEntry] = field(default_factory=dict)
+    rule_suffix: ClassVar[str] = ".yaml"
 
     # ---- loading -----------------------------------------------------------------
     @classmethod
@@ -192,15 +196,15 @@ class Ruleset:
         self.entries[qid] = RuleEntry(qid, rule, "custom", path)
         return path
 
-    @staticmethod
-    def _write(d: Path, stem: str, rule: dict[str, Any], test_code: str, test_ext: str) -> Path:
+    @classmethod
+    def _write(cls, d: Path, stem: str, rule: dict[str, Any], test_code: str, test_ext: str) -> Path:
         d.mkdir(parents=True, exist_ok=True)
         stem = _safe(stem)
         ext = normalise_ext(test_ext)
-        path = d / f"{stem}.yaml"
+        path = d / f"{stem}{cls.rule_suffix}"
         path.write_text(dump_rule(rule))
         for old in d.glob(f"{stem}.*"):
-            if old.suffix not in RULE_SUFFIXES and old.suffix != ext and old.name[len(stem) :].count(".") == 1:
+            if old.suffix not in (*RULE_SUFFIXES, cls.rule_suffix, ext) and old.name[len(stem) :].count(".") == 1:
                 old.unlink()
         (d / f"{stem}{ext}").write_text(test_code)
         return path

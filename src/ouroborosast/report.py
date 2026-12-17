@@ -8,7 +8,8 @@ from pathlib import Path
 
 from .config import HarnessConfig
 from .html_report import write_html
-from .loop import LoopResult
+from .loop import Evaluation, LoopResult
+from .models import ProposalRecord
 
 
 def write_reports(cfg: HarnessConfig, result: LoopResult) -> tuple[Path, Path]:
@@ -26,6 +27,8 @@ def write_reports(cfg: HarnessConfig, result: LoopResult) -> tuple[Path, Path]:
         "stop_reason": result.stop_reason,
         "stop_detail": result.stop_detail,
         "metrics": [e.metrics.model_dump() for e in result.evaluations],
+        "codeql_metrics": [e.metrics.model_dump() for e in result.codeql_evaluations],
+        "engine_stops": result.engine_stops,
         "proposals": [p.model_dump(mode="json") for p in result.proposals],
         "false_negatives": [
             {
@@ -36,6 +39,11 @@ def write_reports(cfg: HarnessConfig, result: LoopResult) -> tuple[Path, Path]:
             }
             for c in result.candidates
             if c.confirmed and not c.covered_by
+        ],
+        "codeql_false_negatives": [
+            {"location": c.finding.location, "title": c.title, "cwe": c.finding.cwe}
+            for c in result.candidates
+            if result.codeql_evaluations and c.confirmed and not c.covered_by_codeql
         ],
         "usage": result.usage,
         "started_at": result.started_at,
@@ -61,12 +69,31 @@ def _pct(x: float) -> str:
     return f"{x * 100:.1f}%"
 
 
+def _rates(evs: list[Evaluation]) -> list[str]:
+    return [
+        "| Iter | Findings | TP | FP | Review | LLM-confirmed | FN | FP rate | FN rate |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        *(
+            f"| {m.iteration} | {m.opengrep_findings} | {m.true_positives} | {m.false_positives} | "
+            f"{m.review} | {m.llm_confirmed} | {m.false_negatives} | {_pct(m.fp_rate)} | {_pct(m.fn_rate)} |"
+            for m in (e.metrics for e in evs)
+        ),
+    ]
+
+
+def _kind(p: ProposalRecord) -> str:
+    return p.kind if p.engine == "opengrep" else f"{p.kind} (CodeQL)"
+
+
 def render_markdown(result: LoopResult) -> str:
     evs = result.evaluations
-    lines = ["## OuroborosAST: OpenGrep tuning run", ""]
+    engines = "OpenGrep and CodeQL" if result.codeql_evaluations else "OpenGrep"
+    lines = [f"## OuroborosAST: {engines} tuning run", ""]
     if result.stop_detail and result.stop_reason in ("budget", "api_limit"):
         what = "Anthropic API account limit" if result.stop_reason == "api_limit" else "Spend cap"
         lines += ["> [!WARNING]", f"> **Stopped early. {what}:** {result.stop_detail}", ""]
+    elif result.engine_stops.get("codeql") == "error":
+        lines += ["> [!WARNING]", f"> {result.stop_detail}", ""]
     if not evs:
         lines += [f"**Stop reason:** `{result.stop_reason}` before any evaluation completed.", ""]
     if evs:
@@ -76,15 +103,17 @@ def render_markdown(result: LoopResult) -> str:
             f"FP rate {_pct(first.fp_rate)} → {_pct(last.fp_rate)}, "
             f"FN rate {_pct(first.fn_rate)} → {_pct(last.fn_rate)}.",
             "",
-            "| Iter | Findings | TP | FP | Review | LLM-confirmed | FN | FP rate | FN rate |",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            *_rates(evs),
         ]
-        for e in evs:
-            m = e.metrics
-            lines.append(
-                f"| {m.iteration} | {m.opengrep_findings} | {m.true_positives} | {m.false_positives} | "
-                f"{m.review} | {m.llm_confirmed} | {m.false_negatives} | {_pct(m.fp_rate)} | {_pct(m.fn_rate)} |"
-            )
+    if cq := result.codeql_evaluations:
+        a, b = cq[0].metrics, cq[-1].metrics
+        lines += [
+            "",
+            f"**CodeQL:** `{result.engine_stops.get('codeql', result.stop_reason)}` after {len(cq)} evaluation(s). "
+            f"FP rate {_pct(a.fp_rate)} → {_pct(b.fp_rate)}, FN rate {_pct(a.fn_rate)} → {_pct(b.fn_rate)}.",
+            "",
+            *_rates(cq),
+        ]
     if evs and evs[-1].metrics.logic_flaws:
         lines += [
             "",
@@ -97,13 +126,13 @@ def render_markdown(result: LoopResult) -> str:
     for p in accepted:
         fps = len(p.validation.fps_removed) if p.validation else 0
         what = f"removes {fps} FP" if p.kind == "tune" else "closes FN"
-        lines.append(f"- **{p.kind}** `{p.rule_id}` ({what}): {p.summary}")
+        lines.append(f"- **{_kind(p)}** `{p.rule_id}` ({what}): {p.summary}")
     if not accepted:
         lines.append("_None._")
     lines += ["", f"### Proposals rejected ({len(rejected)})", ""]
     for p in rejected:
         reasons = "; ".join(p.decision.reasons) if p.decision else "no decision"
-        lines.append(f"- **{p.kind}** `{p.target}`: {reasons}")
+        lines.append(f"- **{_kind(p)}** `{p.target}`: {reasons}")
     if not rejected:
         lines.append("_None._")
     if result.sca is not None:
@@ -141,6 +170,13 @@ def render_markdown(result: LoopResult) -> str:
         lines.append(f"- `{c.finding.location}` {c.cwe}: {c.title}")
     if not fns:
         lines.append("_None._")
+    if result.codeql_evaluations:
+        gaps = [
+            c for c in result.candidates
+            if c.confirmed and not c.covered_by_codeql and not c.is_logic_flaw(logic_ids)
+        ]  # fmt: skip
+        lines += ["", f"### Remaining false negatives, CodeQL ({len(gaps)})", ""]
+        lines += [f"- `{c.finding.location}` {c.cwe}: {c.title}" for c in gaps] or ["_None._"]
     logic = [c for c in missed if c.is_logic_flaw(logic_ids)]
     if logic:
         lines += ["", f"### Authorization/logic flaws, not rule-addressable ({len(logic)})", ""]

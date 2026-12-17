@@ -21,9 +21,9 @@ severity_rank := {"INFO": 0, "WARNING": 1, "ERROR": 2}
 
 deny contains "author judged the issue not expressible as a rule" if not input.feasible
 
-deny contains "rule YAML failed schema checks" if not v.schema_valid
+deny contains "rule failed schema checks" if not v.schema_valid
 
-deny contains "opengrep rejected the rule" if not v.opengrep_valid
+deny contains "the engine rejected the rule (opengrep validate, or a CodeQL compile error)" if not v.opengrep_valid
 
 deny contains "rule tests missing or failing" if not v.proposal_tests.passed
 
@@ -33,7 +33,7 @@ deny contains sprintf("rule adds %d false positive(s) on target", [v.new_finding
 	v.new_findings_fp > thresholds.new_rule_max_extra_fp
 }
 
-deny contains "rule id must be namespaced 'ouroborosast.'" if not f.namespaced
+deny contains "rule id must be namespaced (ouroborosast.* for OpenGrep, ouroborosast/* for CodeQL)" if not f.namespaced
 
 deny contains "rule metadata must include a CWE" if not f.has_cwe
 

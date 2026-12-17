@@ -26,12 +26,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from . import agents
+from . import codeql as cq
 from . import rift as rift_mod
 from . import snyk as snyk_mod
 from .closed_targets import ClosedTargets, digest
 from .config import HarnessConfig
+from .engines import OPENGREP_KIT, CodeQLEngine, Engine, OpenGrepEngine, RuleValidator
 from .llm import LLM, ApiLimitReached, BudgetExceeded, LLMRefusal
-from .matching import family, match, match_snyk
+from .matching import family, match, match_codeql, match_snyk
 from .models import (
     Candidate,
     Decision,
@@ -45,11 +47,10 @@ from .models import (
 )
 from .opengrep import OpenGrep
 from .policy import PolicyEngine
-from .rules import Ruleset, dump_rule, new_rule_facts, normalise_ext, parse_single_rule
-from .sarif import annotate, load_findings
+from .rules import Ruleset, dump_rule, normalise_ext, parse_single_rule
+from .sarif import annotate
 from .source import iter_source_files
 from .suppressions import Ledger, LedgerEntryStatus, SuppressionOutcome, propose
-from .validation import Validator
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ _SKIPPED_JUDGE = JudgeOutput(
 
 
 class Evaluation(BaseModel):
+    engine: str = "opengrep"
     iteration: int
     sarif: Path
     findings: list[Finding]
@@ -76,13 +78,16 @@ class Evaluation(BaseModel):
 class LoopResult(BaseModel):
     """Everything a run produced. Saved as ``run.json`` so reports can be re-rendered."""
 
-    evaluations: list[Evaluation]
+    evaluations: list[Evaluation]  # OpenGrep
+    codeql_evaluations: list[Evaluation] = Field(default_factory=list)
+    engine_stops: dict[str, str] = Field(default_factory=dict)  # why each engine stopped
     proposals: list[ProposalRecord]
     candidates: list[Candidate]
     stop_reason: str
     usage: dict[str, Any]
     stop_detail: str = ""  # why the run stopped early (budget, API account limit)
     final_sarif: Path | None = None
+    codeql_sarif: Path | None = None
     events: list[RunEvent] = Field(default_factory=list)
     started_at: str = ""
     duration_s: float = 0.0
@@ -96,6 +101,13 @@ class LoopResult(BaseModel):
     sanitizers: list[snyk_mod.SanitizerProposal] = Field(default_factory=list)
     coverage: dict[str, int] = Field(default_factory=dict)  # confirmed vulns by which scanner reports them
     sanitizer_checks: list[dict[str, Any]] = Field(default_factory=list)  # standalone sanitizer-check passes
+
+    @property
+    def final_findings(self) -> list[Finding]:
+        """Findings of every scanner at the end of the run: what ledger entries are checked against."""
+        out = [f for evs in (self.evaluations, self.codeql_evaluations) if evs for f in evs[-1].findings]
+        out += self.snyk.findings if self.snyk else []
+        return out + (self.sca.findings if self.sca else [])
 
 
 @dataclass
@@ -119,6 +131,16 @@ class Harness:
     _digests: dict[str, str] = field(default_factory=dict)  # target -> evidence digest seen this run
     _remembered: set[str] = field(default_factory=set)  # targets skipped because an earlier run closed them
     _refused: set[str] = field(default_factory=set)  # targets the proposer said cannot be done
+    _engines: list[Engine] | None = None
+
+    @property
+    def engines(self) -> list[Engine]:
+        """Tuned engines in run order. Each one is scanned, tuned and stopped on its own rates."""
+        if self._engines is None:
+            self._engines = [OpenGrepEngine(lambda: self.cfg, self.og)]
+            if "codeql" in self.cfg.scanners:
+                self._engines.append(CodeQLEngine(lambda: self.cfg))
+        return self._engines
 
     @property
     def snyk_cli(self) -> snyk_mod.SnykCode:
@@ -162,32 +184,33 @@ class Harness:
         for r in records:
             r.classification = cls.get(r.finding_key, "tp")  # type: ignore[assignment]
 
-    async def evaluate(self, i: int) -> Evaluation:
+    async def evaluate(self, i: int, engine: Engine | None = None) -> Evaluation:
+        eng = engine or self.engines[0]
+        prefix = "" if eng.name == "opengrep" else f"{eng.name}-"
         out = self._iter_dir(i)
-        ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
-        effective = ruleset.materialise(self.cfg.work_dir / "effective", self.cfg.rule_path_excludes)
-        sarif = await asyncio.to_thread(
-            self.og.scan, [effective], self.target, out / "opengrep.sarif", self.cfg.exclude
-        )
-        findings = load_findings(sarif, ruleset.ids)
+        ruleset = await asyncio.to_thread(eng.load)
+        sarif, findings = await asyncio.to_thread(eng.scan, ruleset, out)
         rule_text = {rid: dump_rule(e.rule) for rid, e in ruleset.entries.items()}
-        log.info("iteration %d: %d OpenGrep findings from %d rules", i, len(findings), len(ruleset.ids))
+        log.info("iteration %d: %d %s findings from %d rules", i, len(findings), eng.label, len(ruleset.ids))
         origins = {
             o: sum(1 for e in ruleset.entries.values() if e.origin == o) for o in ("baseline", "override", "custom")
         }
         self.event(
             "scan",
-            f"OpenGrep: {len(findings)} findings from {len(ruleset.ids)} rules "
+            f"{eng.label}: {len(findings)} findings from {len(ruleset.ids)} rules "
             f"({origins['baseline']} baseline, {origins['override']} tuned, {origins['custom']} custom)",
             i,
         )
 
-        records = await self._triage_with_ledger(findings, rule_text, i, "OpenGrep")
+        records = await self._triage_with_ledger(
+            findings, rule_text, i, eng.label, task=f"triage{eng.kit.suffix}", engine=eng
+        )
         triage = {r.finding_key: r for r in records}
         counts = {c: sum(1 for r in records if r.classification == c) for c in ("tp", "fp", "review")}
         self.event(
             "triage",
-            f"LLM triage: {counts['tp']} true positive, {counts['fp']} false positive, {counts['review']} review",
+            f"{'' if eng.name == 'opengrep' else eng.label + ': '}LLM triage: {counts['tp']} true positive, "
+            f"{counts['fp']} false positive, {counts['review']} review",
             i,
         )
 
@@ -197,27 +220,35 @@ class Harness:
             await self.evaluate_sca(i)
         if self.candidates is None:
             self.candidates = await self._independent_scan()
-        match(self.candidates, findings, self.cfg.match_line_tolerance)
+        (match if eng.name == "opengrep" else match_codeql)(self.candidates, findings, self.cfg.match_line_tolerance)
         if self.snyk is not None:
             match_snyk(self.candidates, self.snyk.findings, self.cfg.match_line_tolerance)
 
-        metrics = IterationMetrics.compute(i, records, self.candidates, self.cfg.logic_cwe_ids)
+        view = [c.model_copy(update={"covered_by": _covered(c, eng.name)}) for c in self.candidates]
+        metrics = IterationMetrics.compute(i, records, view, self.cfg.logic_cwe_ids)
         self.event(
             "metrics",
+            f"{'' if eng.name == 'opengrep' else eng.label + ': '}"
             f"FP rate {metrics.fp_rate:.0%}, FN rate {metrics.fn_rate:.0%} "
             f"({metrics.false_negatives} confirmed vulnerabilities not covered"
             + (f"; {metrics.logic_flaws} authorization/logic flaws reported separately" if metrics.logic_flaws else "")
             + ")",
             i,
         )
-        _dump(out / "findings.json", [f.model_dump() | {"key": f.key} for f in findings])
-        _dump(out / "triage.json", [r.model_dump() for r in records])
+        _dump(out / f"{prefix}findings.json", [f.model_dump() | {"key": f.key} for f in findings])
+        _dump(out / f"{prefix}triage.json", [r.model_dump() for r in records])
         _dump(out / "candidates.json", [c.model_dump() | {"confirmed": c.confirmed} for c in self.candidates])
-        _dump(out / "metrics.json", metrics.model_dump())
-        return Evaluation(iteration=i, sarif=sarif, findings=findings, triage=triage, metrics=metrics)
+        _dump(out / f"{prefix}metrics.json", metrics.model_dump())
+        return Evaluation(engine=eng.name, iteration=i, sarif=sarif, findings=findings, triage=triage, metrics=metrics)
 
     async def _triage_with_ledger(
-        self, findings: list[Finding], rule_text: dict[str, str], i: int, scanner: str, task: str = "triage"
+        self,
+        findings: list[Finding],
+        rule_text: dict[str, str],
+        i: int,
+        scanner: str,
+        task: str = "triage",
+        engine: Engine | None = None,
     ) -> list[TriageRecord]:
         """Triage findings, except those an approved ledger entry already covers.
 
@@ -228,7 +259,14 @@ class Harness:
         applied = ledger.applicable(findings, date.today())
         to_triage = [f for f in findings if f.key not in applied]
         records = await agents.triage(
-            self.llm, self.target, to_triage, rule_text, self.cfg.context_lines, task=task, exclude=self.cfg.exclude
+            self.llm,
+            self.target,
+            to_triage,
+            rule_text,
+            self.cfg.context_lines,
+            task=task,
+            exclude=self.cfg.exclude,
+            kit=engine.kit if engine else OPENGREP_KIT,
         )
         await self.classify(records)
         for f in findings:
@@ -402,16 +440,16 @@ class Harness:
             if not self._remembered_closed(f"tune:{rid}", digest(f.fingerprint for f in fs))
         }
 
-    def open_author_targets(self) -> dict[str, list[Candidate]]:
+    def open_author_targets(self, engine: str = "opengrep") -> dict[str, list[Candidate]]:
         """Missed weakness classes, largest first, so the per-iteration cap goes where it closes most."""
         clusters: dict[str, list[Candidate]] = defaultdict(list)
         for c in self.candidates or []:
-            if c.confirmed and not c.covered_by and not c.is_logic_flaw(self.cfg.logic_cwe_ids):
+            if c.confirmed and not _covered(c, engine) and not c.is_logic_flaw(self.cfg.logic_cwe_ids):
                 clusters[family(c.cwe)].append(c)
         return {
             k: v
             for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))
-            if not self._remembered_closed(f"author:{k}", digest(c.finding.key for c in v))
+            if not self._remembered_closed(_author_key(engine, k), digest(c.finding.key for c in v))
         }
 
     def _attempt(self, key: str, reason: str) -> None:
@@ -420,10 +458,11 @@ class Harness:
             self.closed.add(key)
 
     async def improve(self, ev: Evaluation) -> int:
-        ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
-        validator = Validator(self.og, self.target, self.cfg.exclude, self.cfg.match_line_tolerance)
+        eng = next(e for e in self.engines if e.name == ev.engine)
+        ruleset = await asyncio.to_thread(eng.load)
+        validator = await asyncio.to_thread(eng.validator)
         tunes = list(self.open_tune_targets(ev).items())[: self.cfg.max_tunes_per_iteration]
-        authors = list(self.open_author_targets().items())[: self.cfg.max_new_rules_per_iteration]
+        authors = list(self.open_author_targets(eng.name).items())[: self.cfg.max_new_rules_per_iteration]
         if self._remembered and ev.iteration == 0:
             self.event(
                 "improve",
@@ -433,10 +472,13 @@ class Harness:
             )
         self.event(
             "improve",
-            f"Proposing changes: {len(tunes)} noisy rule(s) to tune, {len(authors)} missed class(es) to author",
+            f"{'' if eng.name == 'opengrep' else eng.label + ': '}Proposing changes: {len(tunes)} noisy rule(s) "
+            f"to tune, {len(authors)} missed class(es) to author",
             ev.iteration,
         )
-        sanitizer_jobs = self._sanitizer_targets(ev, ruleset)
+        # The sanitizer search writes pattern-sanitizers. A CodeQL sanitizer is a class in the query,
+        # so its tuner proposes those directly.
+        sanitizer_jobs = self._sanitizer_targets(ev, ruleset) if eng.name == "opengrep" else []
         if sanitizer_jobs:
             by = {sc: sum(1 for j in sanitizer_jobs if j[0] == sc) for sc in ("snyk-code", "opengrep")}
             self.event(
@@ -446,9 +488,9 @@ class Harness:
             )
         results = await asyncio.gather(
             *(self._sanitizer_one(ev, ruleset, validator, sc, rid, fps, why) for sc, rid, fps, why in sanitizer_jobs),
-            *(self._traced(ev, rid, self._tune_one(ev, ruleset, validator, rid, fps)) for rid, fps in tunes),
+            *(self._traced(ev, rid, self._tune_one(eng, ev, ruleset, validator, rid, fps)) for rid, fps in tunes),
             *(
-                self._traced(ev, cluster, self._author_one(ev, ruleset, validator, cluster, misses))
+                self._traced(ev, cluster, self._author_one(eng, ev, ruleset, validator, cluster, misses))
                 for cluster, misses in authors
             ),
         )
@@ -456,9 +498,17 @@ class Harness:
 
     async def _traced(self, ev: Evaluation, target: str, work: Awaitable[int]) -> int:
         accepted = await work
-        rec = next((p for p in reversed(self.proposals) if p.iteration == ev.iteration and p.target == target), None)
+        rec = next(
+            (
+                p
+                for p in reversed(self.proposals)
+                if (p.engine, p.iteration, p.target) == (ev.engine, ev.iteration, target)
+            ),
+            None,
+        )
         if rec is not None:
             what = "tune" if rec.kind == "tune" else "new rule"
+            what = what if rec.engine == "opengrep" else f"CodeQL {what}"
             name = rec.rule_id or target
             if rec.accepted:
                 self.event("decision", f"ACCEPTED {what} {name}: {rec.summary}", ev.iteration, "accept")
@@ -514,7 +564,7 @@ class Harness:
         self,
         ev: Evaluation,
         ruleset: Ruleset,
-        validator: Validator,
+        validator: RuleValidator,
         scanner: str,
         rid: str,
         fps: list[Finding],
@@ -610,7 +660,7 @@ class Harness:
         self,
         ev: Evaluation,
         ruleset: Ruleset,
-        validator: Validator,
+        validator: RuleValidator,
         rid: str,
         out: SanitizerOutput,
         covered: list[Finding],
@@ -672,12 +722,33 @@ class Harness:
         self.event("improve", f"Repaired YAML syntax of the {key} proposal", iteration)
         return fixed
 
+    async def _repair_query(self, eng: Engine, text: str, key: str, iteration: int) -> str:
+        """Up to two compile-error repairs of a CodeQL proposal, the counterpart of ``_repair_yaml``."""
+        for _ in range(2):
+            errors = await asyncio.to_thread(eng.errors, text)
+            if not errors:
+                return text
+            try:
+                fixed = (await agents.repair_query(self.llm, text, errors)).query
+            except LLMRefusal:
+                return text
+            if not fixed.strip() or fixed == text:
+                return text
+            self.event("improve", f"Asked for a compile fix of the {key} proposal: {errors[0][:160]}", iteration)
+            text = fixed
+        return text
+
+    async def _repair(self, eng: Engine, text: str, key: str, iteration: int) -> str:
+        if eng.name == "codeql":
+            return await self._repair_query(eng, text, key, iteration)
+        return await self._repair_yaml(text, key, iteration)
+
     async def _tune_one(
-        self, ev: Evaluation, ruleset: Ruleset, validator: Validator, rid: str, fps: list[Finding]
+        self, eng: Engine, ev: Evaluation, ruleset: Ruleset, validator: RuleValidator, rid: str, fps: list[Finding]
     ) -> int:
         key = f"tune:{rid}"
         entry = ruleset.get(rid)
-        rec = ProposalRecord(kind="tune", iteration=ev.iteration, target=rid, rule_id=rid)
+        rec = ProposalRecord(kind="tune", engine=eng.name, iteration=ev.iteration, target=rid, rule_id=rid)
         self.proposals.append(rec)
         if entry is None:
             self.closed.add(key)
@@ -693,11 +764,13 @@ class Harness:
                 self.target,
                 entry.rule,
                 entry.baseline_rule,
-                entry.upstream_test.read_text(errors="replace") if entry.upstream_test else None,
+                eng.upstream_text(entry),
                 [(f, ev.triage[f.key]) for f in fps],
                 tps,
                 self.attempts[key],
                 self.cfg.context_lines,
+                kit=eng.kit,
+                context=await asyncio.to_thread(eng.context, entry.rule),
             )
         except LLMRefusal as e:
             self._attempt(key, f"proposer declined: {e}")
@@ -711,7 +784,7 @@ class Harness:
             rec.decision = Decision(allow=False, reasons=[f"proposer: not tunable - {prop.reasoning[:300]}"])
             return 0
 
-        prop.rule_yaml = await self._repair_yaml(prop.rule_yaml, key, ev.iteration)
+        prop.rule_yaml = await self._repair(eng, prop.rule_yaml, key, ev.iteration)
         rule, report, new_hits = await asyncio.to_thread(
             validator.tune,
             rid,
@@ -726,7 +799,7 @@ class Harness:
         rec.validation = report
         rec.after_rule = dump_rule(rule) if rule else prop.rule_yaml
         if new_hits:
-            report.new_findings_fp = await self._count_fp(new_hits, rule)
+            report.new_findings_fp = await self._count_fp(new_hits, rule, eng)
         deterministic_ok = (
             rule is not None
             and report.schema_valid
@@ -742,7 +815,7 @@ class Harness:
             evidence = _tune_evidence(fps, ev.triage, previous, report.fps_removed)
             try:
                 verdict = await agents.judge(
-                    self.llm, "tune", entry.rule, rule, prop.test_code, report, evidence, rec.summary
+                    self.llm, "tune", entry.rule, rule, prop.test_code, report, evidence, rec.summary, kit=eng.kit
                 )
             except LLMRefusal as e:
                 verdict = _SKIPPED_JUDGE.model_copy(update={"concerns": [f"judge declined: {e}"]})
@@ -761,11 +834,21 @@ class Harness:
         return 0
 
     async def _author_one(
-        self, ev: Evaluation, ruleset: Ruleset, validator: Validator, cluster: str, misses: list[Candidate]
+        self,
+        eng: Engine,
+        ev: Evaluation,
+        ruleset: Ruleset,
+        validator: RuleValidator,
+        cluster: str,
+        misses: list[Candidate],
     ) -> int:
-        key = f"author:{cluster}"
+        key = _author_key(eng.name, cluster)
         rec = ProposalRecord(
-            kind="new_rule", iteration=ev.iteration, target=cluster, targets=[c.finding.location for c in misses]
+            kind="new_rule",
+            engine=eng.name,
+            iteration=ev.iteration,
+            target=cluster,
+            targets=[c.finding.location for c in misses],
         )
         self.proposals.append(rec)
         related = [
@@ -775,7 +858,7 @@ class Harness:
         ][:25]
         try:
             prop = await agents.author(
-                self.llm, self.target, cluster, misses, related, self.attempts[key], self.cfg.context_lines
+                self.llm, self.target, cluster, misses, related, self.attempts[key], self.cfg.context_lines, kit=eng.kit
             )
         except LLMRefusal as e:
             self._attempt(key, f"author declined: {e}")
@@ -789,7 +872,7 @@ class Harness:
             rec.decision = Decision(allow=False, reasons=[f"author: not feasible - {prop.feasibility_reasoning[:300]}"])
             return 0
 
-        prop.rule_yaml = await self._repair_yaml(prop.rule_yaml, key, ev.iteration)
+        prop.rule_yaml = await self._repair(eng, prop.rule_yaml, key, ev.iteration)
         rule, report, on_target, others = await asyncio.to_thread(
             validator.new_rule, prop.rule_yaml, prop.test_code, prop.test_file_extension, misses
         )
@@ -797,7 +880,7 @@ class Harness:
         rec.after_rule = dump_rule(rule) if rule else prop.rule_yaml
         rec.rule_id = str(rule.get("id")) if rule else None
         if others and rule is not None:
-            report.new_findings_fp = await self._count_fp(others, rule)
+            report.new_findings_fp = await self._count_fp(others, rule, eng)
         deterministic_ok = (
             rule is not None
             and report.schema_valid
@@ -816,7 +899,7 @@ class Harness:
             )
             try:
                 verdict = await agents.judge(
-                    self.llm, "new_rule", None, rule, prop.test_code, report, evidence, rec.summary
+                    self.llm, "new_rule", None, rule, prop.test_code, report, evidence, rec.summary, kit=eng.kit
                 )
             except LLMRefusal as e:
                 verdict = _SKIPPED_JUDGE.model_copy(update={"concerns": [f"judge declined: {e}"]})
@@ -824,7 +907,7 @@ class Harness:
         decision = self.policy.new_rule(
             {
                 "feasible": prop.feasible,
-                "facts": new_rule_facts(rule or {}),
+                "facts": eng.facts(rule or {}),
                 "existing_ids": ruleset.ids,
                 "validation": report.model_dump(mode="json"),
                 "judge": verdict.model_dump(mode="json"),
@@ -840,10 +923,17 @@ class Harness:
         self._attempt(key, "; ".join(report.schema_errors[:2] + rec.decision.reasons + verdict.concerns)[:800])
         return 0
 
-    async def _count_fp(self, hits: list[Finding], rule: dict[str, Any] | None) -> int:
+    async def _count_fp(self, hits: list[Finding], rule: dict[str, Any] | None, eng: Engine) -> int:
         text = {h.rule_id: dump_rule(rule) if rule else "" for h in hits}
         recs = await agents.triage(
-            self.llm, self.target, hits, text, self.cfg.context_lines, task="triage:new", exclude=self.cfg.exclude
+            self.llm,
+            self.target,
+            hits,
+            text,
+            self.cfg.context_lines,
+            task="triage:new",
+            exclude=self.cfg.exclude,
+            kit=eng.kit,
         )
         await self.classify(recs)
         # Hits that land on a confirmed LLM finding are true positives by construction.
@@ -864,8 +954,8 @@ class Harness:
         self.candidates = []  # the search doesn't need the FN baseline
         self.event("sanitizer-check", f"Sanitizer check started: scanners {', '.join(self.cfg.scanners)}")
         ev = await self.evaluate(0)
-        ruleset = Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories)
-        validator = Validator(self.og, self.target, self.cfg.exclude, self.cfg.match_line_tolerance)
+        ruleset = self.engines[0].load()
+        validator = self.engines[0].validator()
         jobs = self._sanitizer_targets(ev, ruleset)
         og_fps = sum(1 for t in ev.triage.values() if t.classification == "fp")
         og_sanitised = sum(1 for t in ev.triage.values() if t.classification == "fp" and t.sanitization_found == "yes")
@@ -904,15 +994,33 @@ class Harness:
         self.event("run", f"Run started: target {self.target.name}, up to {self.cfg.max_iterations} iteration(s)")
         if self.cfg.remember_closed_targets and self.memory is None:
             self.memory = ClosedTargets.load(self.cfg.closed_targets_path)
-        evaluations: list[Evaluation] = []
+        for eng in self.engines:
+            if ready := await asyncio.to_thread(eng.prepare):
+                self.event("run", ready)
+        runs: dict[str, list[Evaluation]] = {eng.name: [] for eng in self.engines}
+        evaluations = runs["opengrep"]
         by_iteration: list[dict[str, Any]] = []
-        accepted_last = 0
+        accepted_last: dict[str, int] = {}
+        stops: dict[str, str] = {}
         stop, stop_detail = "max_iterations", ""
         try:
             for i in range(self.cfg.max_iterations + 1):
                 mark = self.llm.usage.snapshot()
                 try:
-                    stop_now = await self._iteration(i, evaluations, accepted_last)
+                    for eng in self.engines:
+                        if eng.name in stops:
+                            continue
+                        try:
+                            outcome = await self._iteration(i, eng, runs[eng.name], accepted_last.get(eng.name, 0))
+                        except cq.CodeQLError as e:
+                            # The scan worked when the run started. Keep what the other engine does.
+                            self.event("scan", f"CodeQL stopped: {e}", i, "warn")
+                            outcome = "error"
+                            stop_detail = f"CodeQL stopped: {e}"
+                        if isinstance(outcome, str):
+                            stops[eng.name] = outcome
+                        else:
+                            accepted_last[eng.name] = outcome
                 finally:
                     delta = self.llm.usage.snapshot().minus(mark)
                     by_iteration.append({"iteration": i, **delta.as_dict()})
@@ -923,10 +1031,10 @@ class Harness:
                         f"{delta.output_tokens:,} out tokens, ${delta.cost_usd:.2f}",
                         i,
                     )
-                if isinstance(stop_now, str):
-                    stop = stop_now
+                if len(stops) == len(self.engines):
+                    # "converged" only when every engine did; otherwise the first reason one did not.
+                    stop = next((r for r in stops.values() if r != "converged"), "converged")
                     break
-                accepted_last = stop_now
         except BudgetExceeded as e:
             log.error("%s", e)
             self.event("policy", f"Stopped: {e}", level="warn")
@@ -941,27 +1049,26 @@ class Harness:
         outcomes: list[SuppressionOutcome] = []
         ledger_status: list[LedgerEntryStatus] = []
         if evaluations:
-            outcomes, ledger_status = self.update_ledger(evaluations[-1], started)
+            outcomes, ledger_status = self.update_ledger([evs[-1] for evs in runs.values() if evs], started)
 
-        final_sarif = None
-        if evaluations:
-            last = evaluations[-1]
-            final_sarif = self.cfg.out_dir / "triaged.sarif"
-            annotate(
-                last.sarif,
-                final_sarif,
-                last.findings,
-                last.triage,
-                Ruleset.load(self.cfg.rules_dir, self.cfg.rule_categories).ids,
-            )
+        sarifs: dict[str, Path] = {}
+        for eng in self.engines:
+            if evs := runs[eng.name]:
+                last = evs[-1]
+                name = "triaged.sarif" if eng.name == "opengrep" else f"{eng.name}-triaged.sarif"
+                sarifs[eng.name] = self.cfg.out_dir / name
+                annotate(last.sarif, sarifs[eng.name], last.findings, last.triage, eng.load().ids)
         return LoopResult(
             evaluations=evaluations,
+            codeql_evaluations=runs.get("codeql", []),
+            engine_stops=stops,
             proposals=self.proposals,
             candidates=self.candidates or [],
             stop_reason=stop,
             stop_detail=stop_detail,
             usage={**self.llm.usage.as_dict(), "by_iteration": by_iteration},
-            final_sarif=final_sarif,
+            final_sarif=sarifs.get("opengrep"),
+            codeql_sarif=sarifs.get("codeql"),
             events=self.events,
             started_at=started,
             duration_s=round(time.monotonic() - self._t0, 1),
@@ -1043,9 +1150,9 @@ class Harness:
         for key in sorted(self._refused - self._remembered):
             if key not in self._digests:
                 continue
-            kind, target = key.split(":", 1)
+            kind = "tune" if key.startswith("tune:") else "new_rule"
             rec = next(
-                (p for p in reversed(self.proposals) if p.target == target and (p.kind == "tune") == (kind == "tune")),
+                (p for p in reversed(self.proposals) if p.kind == kind and _proposal_key(p) == key),
                 None,
             )
             reasons = (rec.decision.reasons if rec and rec.decision else []) or self.attempts.get(key, [])
@@ -1078,11 +1185,13 @@ class Harness:
             "neither": sum(not c.covered_by and not c.covered_by_snyk for c in confirmed),
         }
 
-    def update_ledger(self, last: Evaluation, run_id: str) -> tuple[list[SuppressionOutcome], list[LedgerEntryStatus]]:
+    def update_ledger(
+        self, finals: list[Evaluation], run_id: str
+    ) -> tuple[list[SuppressionOutcome], list[LedgerEntryStatus]]:
         ledger = Ledger.load(self.cfg.suppressions_path)
         snyk_findings = self.snyk.findings if self.snyk else []
-        findings = list(last.findings) + snyk_findings
-        triage = dict(last.triage) | (self.snyk.triage if self.snyk else {})
+        findings = [f for ev in finals for f in ev.findings] + snyk_findings
+        triage = {k: t for ev in finals for k, t in ev.triage.items()} | (self.snyk.triage if self.snyk else {})
         pending = {fp for s in self.sanitizers if s.accepted for fp in s.clears}
         # Snyk findings with a Snyk finding id become ignore proposals; ones without (older
         # CLI output) stay on the ledger path.
@@ -1127,18 +1236,19 @@ class Harness:
                 f"Suppression candidates: {by['auto']} auto-approved, {by['human']} awaiting a named approver, "
                 f"{by['defer']} deferred to tuning, {by['rule_review']} sent to rule-tier review, {by['deny']} denied, "
                 f"{by['snyk_ignore']} proposed as Snyk ignores",
-                last.iteration,
+                finals[-1].iteration,
             )
         return outcomes, ledger.health(findings, date.today())
 
-    async def _iteration(self, i: int, evaluations: list[Evaluation], accepted_last: int) -> str | int:
-        """Evaluate, decide, improve. Returns the stop reason, or the number of accepted changes."""
-        ev = await self.evaluate(i)
-        ev.metrics.rules_tuned = sum(1 for p in self.proposals if p.accepted and p.kind == "tune")
-        ev.metrics.rules_added = sum(1 for p in self.proposals if p.accepted and p.kind == "new_rule")
-        ev.metrics.proposals_rejected = sum(1 for p in self.proposals if not p.accepted)
+    async def _iteration(self, i: int, eng: Engine, evaluations: list[Evaluation], accepted_last: int) -> str | int:
+        """Evaluate, decide, improve one engine. Returns its stop reason, or the number of accepted changes."""
+        ev = await self.evaluate(i, eng)
+        mine = [p for p in self.proposals if p.engine == eng.name]
+        ev.metrics.rules_tuned = sum(1 for p in mine if p.accepted and p.kind == "tune")
+        ev.metrics.rules_added = sum(1 for p in mine if p.accepted and p.kind == "new_rule")
+        ev.metrics.proposals_rejected = sum(1 for p in mine if not p.accepted)
         evaluations.append(ev)
-        open_targets = len(self.open_tune_targets(ev)) + len(self.open_author_targets())
+        open_targets = len(self.open_tune_targets(ev)) + len(self.open_author_targets(eng.name))
         decision = self.policy.loop(
             {
                 "iteration": i,
@@ -1150,7 +1260,8 @@ class Harness:
         )
         log.info("iteration %d metrics %s -> %s", i, ev.metrics.model_dump(), decision)
         verdict = "continue" if decision["continue"] else "stop"
-        self.event("policy", f"OPA loop policy: {verdict} ({decision['reason']})", i)
+        who = "OPA loop policy" if eng.name == "opengrep" else f"OPA loop policy for {eng.label}"
+        self.event("policy", f"{who}: {verdict} ({decision['reason']})", i)
         if not decision["continue"]:
             return str(decision["reason"])
         accepted = await self.improve(ev)
@@ -1159,6 +1270,19 @@ class Harness:
             [p.model_dump(mode="json") for p in self.proposals if p.iteration == i],
         )
         return accepted
+
+
+def _covered(c: Candidate, engine: str) -> list[str]:
+    return c.covered_by if engine == "opengrep" else c.covered_by_codeql
+
+
+def _author_key(engine: str, cluster: str) -> str:
+    """Attempt and closed-target key of a missed class. OpenGrep's stays as earlier runs saved it."""
+    return f"author:{cluster}" if engine == "opengrep" else f"author:{engine}:{cluster}"
+
+
+def _proposal_key(p: ProposalRecord) -> str:
+    return f"tune:{p.target}" if p.kind == "tune" else _author_key(p.engine, p.target)
 
 
 def _rule_cwes(rule: dict[str, Any]) -> list[str]:

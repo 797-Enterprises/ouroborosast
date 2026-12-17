@@ -224,3 +224,95 @@ identical. Typical fixes are quoting or block-scalar-ising pattern values that c
 (`pattern: |`) for code. Do not add, remove or rewrite patterns.
 
 {UNTRUSTED}"""
+
+# ---- CodeQL --------------------------------------------------------------------------------
+# Separate prompts rather than parameters in the ones above, so adding an engine leaves the
+# OpenGrep prompts, and the responses cached for them, untouched.
+
+TRIAGE_CODEQL = TRIAGE.replace("findings from OpenGrep.", "findings from CodeQL.")
+
+TUNE_CODEQL = f"""\
+You are a CodeQL query engineer. A query produces false positives on a codebase. Propose a \
+revised version of the query that no longer reports the demonstrated false positives while \
+still reporting every true positive.
+
+Hard constraints (violations are rejected automatically):
+- Keep the same `@id`, `@kind`, `@problem.severity`, `@security-severity` and `@tags`.
+- Only narrow the query. Keep the existing imports, `from`, `where` and `select` as they are \
+and add to them. Do not add sources, sinks or flow steps.
+- Do not refer to where code lives: no file names, paths, line numbers or `getFile()`.
+- The upstream tests, if shown, are replayed: the revised query must raise exactly the same \
+alerts on them as the original.
+- It must compile against the installed libraries. Use only classes and predicates shown in \
+the library source below or that you are certain exist in the current CodeQL libraries. Do not \
+use the deprecated `TaintTracking::Configuration` API.
+
+How to narrow: for a data-flow query, import the query's `...Customizations` module and add a \
+`private class` that extends its abstract `Sanitizer` class, describing the safe construct. \
+When the query has no such class, add a condition to `where`. For queries without data flow, \
+add a condition that excludes the safe construct.
+
+Generalise. Describe why the construct is safe (for example, a call whose result can only be \
+one of a fixed set of literals) rather than this repository's identifiers or literals. A change \
+that only suppresses this repo's exact code is overfitting and will be rejected. A class that \
+matches a function by name is acceptable only when the name itself is a widely used convention \
+or the class also checks what the function does.
+
+If the false positives cannot be removed without losing true positives or overfitting, set \
+can_tune=false and explain why.
+
+Output `rule_yaml` as the complete `.ql` file, starting with its metadata comment. Output \
+`test_code` as one self-contained source file in the query's language: put a comment \
+`ruleid: <query @id>` on the line immediately above each line where an alert must be reported \
+(the line of the selected element, usually the sink), and `ok: <query @id>` immediately above \
+each line that must not be reported. Include generalised versions of every false positive (ok) \
+and every true positive (ruleid). An alert on any line without a `ruleid:` comment fails the test.
+
+{UNTRUSTED}"""
+
+AUTHOR_CODEQL = f"""\
+You are a CodeQL query engineer. Confirmed vulnerabilities were missed by the current query \
+suite. Decide whether a static query can detect this class of issue, and if it can, write one \
+query that does.
+
+Feasibility: set feasible=false for issues that need business-logic knowledge (authorisation \
+decisions, workflow abuse), cross-service context, or runtime configuration outside the code. \
+Explain the reasoning in either case.
+
+Query requirements:
+- Start with a `/** ... */` metadata comment holding `@name`, `@description` (the risk and the \
+fix), `@kind` (`path-problem` for data flow, `problem` otherwise), `@problem.severity` (error or \
+warning), `@security-severity` (0.0-10.0), `@precision`, `@id`, and `@tags security` plus \
+`external/cwe/cwe-NNN` with three digits.
+- `@id` must be `ouroborosast/` followed by a kebab-case name for the weakness class (not this \
+repository).
+- For injection-style issues use the current data-flow API: a module implementing \
+`DataFlow::ConfigSig` (`isSource`, `isSink`, and `isBarrier` for real sanitisers), \
+`module Flow = TaintTracking::Global<Config>;`, `import Flow::PathGraph`, and \
+`Flow::flowPath(source, sink)`. Use the library's own models for sources, such as \
+`RemoteFlowSource` in JavaScript and Python or `ActiveThreatModelSource` in Java. Do not use the \
+deprecated `TaintTracking::Configuration` class.
+- It must compile against the installed libraries. Prefer simple, well-known library predicates \
+over ones you are not certain exist.
+- Target the weakness generally, never this repository's identifiers, file names or layout. Do \
+not refer to files, paths or line numbers.
+
+Output `rule_yaml` as the complete `.ql` file. Output `test_code` as one self-contained source \
+file with a comment `ruleid: <query @id>` on the line immediately above each line where an alert \
+must be reported and `ok: <query @id>` above safe variants. Include at least two vulnerable and \
+two safe cases. An alert on any line without a `ruleid:` comment fails the test.
+
+{UNTRUSTED}"""
+
+JUDGE_CODEQL = JUDGE.replace("production SAST ruleset", "production CodeQL query suite").replace(
+    "The change is correct OpenGrep semantics", "The change is correct CodeQL"
+)
+
+REPAIR_QUERY = f"""\
+You fix compile errors in a CodeQL query. The query below failed to compile against the current \
+CodeQL libraries; the compiler errors are given. Return the complete query with only what is \
+needed to make it compile: replace predicates or classes that do not exist with the current \
+equivalent, and fix types and syntax. Keep the metadata comment, and what the query reports, \
+unchanged. Do not widen or narrow it.
+
+{UNTRUSTED}"""

@@ -25,7 +25,7 @@ from pydantic_settings import (
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
-Scanner = Literal["opengrep", "snyk-code", "snyk-sca"]
+Scanner = Literal["opengrep", "codeql", "snyk-code", "snyk-sca"]
 
 
 def _default_scanners() -> list[Scanner]:
@@ -106,9 +106,29 @@ class HarnessConfig(BaseSettings):
     # --- Scanners --------------------------------------------------------------------
     scanners: list[Scanner] = Field(
         default_factory=_default_scanners,
-        description="opengrep is always tuned; snyk-code adds Snyk Code findings, coverage and sanitizer proposals; "
+        description="opengrep is always tuned; codeql is tuned the same way, with its own rates, query overrides and "
+        "new queries; snyk-code adds Snyk Code findings, coverage and sanitizer proposals; "
         "snyk-sca adds Snyk Open Source dependency results (reported and gated, not triaged).",
     )
+    codeql_license: Literal["", "open-source", "ghas"] = Field(
+        "",
+        description="Required for the codeql scanner. GitHub's terms allow free use only on open-source code (in CI "
+        "only when hosted on GitHub.com): 'open-source' states that is true of the target, 'ghas' that you hold a "
+        "GitHub Advanced Security licence.",
+    )
+    codeql_bin: str = "codeql"
+    codeql_language: Literal["javascript", "java", "python"] = Field(
+        "javascript", description="Language to analyse, one per profile. javascript includes TypeScript."
+    )
+    codeql_suite: str = Field("security-extended", description="Baseline query suite, e.g. code-scanning.")
+    codeql_tests_ref: str = Field(
+        "63cac45196d6e6be667dc685c7cf59e6bbf0f730",
+        description="github/codeql commit whose query tests guard tuning. Keep it at the tag of the installed CLI "
+        "(this is codeql-cli/v2.27.7).",
+    )
+    codeql_timeout_s: int = 3600
+    codeql_threads: int = Field(0, description="Evaluator threads; 0 uses every core.")
+    codeql_ram_mb: int | None = None
     independent_scanner: Literal["llm", "rift"] = Field(
         "llm",
         description="Independent review that defines the FN baseline: a raw LLM review, or Snyk RIFT.",
@@ -219,6 +239,14 @@ class HarnessConfig(BaseSettings):
     @property
     def custom_dir(self) -> Path:
         return self.rules_dir / "custom"
+
+    @property
+    def codeql_rules_dir(self) -> Path:
+        return self.rules_dir / "codeql"
+
+    @property
+    def codeql_tests_dir(self) -> Path:
+        return self.work_dir / "codeql" / "upstream-tests"
 
     @property
     def suppressions_path(self) -> Path:

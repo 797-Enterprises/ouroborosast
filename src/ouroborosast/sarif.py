@@ -17,7 +17,7 @@ from typing import Any
 
 from .models import Finding, TriageRecord
 
-_CWE_RE = re.compile(r"CWE-\d+", re.IGNORECASE)
+_CWE_RE = re.compile(r"CWE-(\d+)", re.IGNORECASE)
 
 
 def resolve_rule_id(check_id: str, known_ids: Iterable[str]) -> str:
@@ -37,7 +37,8 @@ def _rule_index(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _cwes(rule: dict[str, Any]) -> list[str]:
     props = rule.get("properties", {}) or {}
     tags = props.get("tags", []) or []
-    found = {m.group(0).upper() for t in tags for m in _CWE_RE.finditer(str(t))}
+    # CodeQL zero-pads its tags (external/cwe/cwe-079); policy compares plain numbers.
+    found = {f"CWE-{int(m.group(1))}" for t in tags for m in _CWE_RE.finditer(str(t))}
     return sorted(found)
 
 
