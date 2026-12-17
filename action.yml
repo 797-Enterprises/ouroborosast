@@ -207,8 +207,9 @@ runs:
         CONFIG_DIR: ${{ steps.codeql-config.outputs.dir }}
 
     - name: Restore LLM response cache
+      id: llm-cache
       if: inputs.mode == 'tune'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # Outside the action directory: that path includes the pinned commit, and actions/cache
         # versions entries by path, so every pin bump would otherwise start from an empty cache.
@@ -302,7 +303,16 @@ runs:
         esac
         exit "${rc}"
 
-    # Not left to actions/cache, which saves nothing when the job fails, as a blocking gate's does.
+    # Neither save is left to actions/cache, which saves nothing when the job fails: a blocking gate's
+    # does, and a tuning run that fails has still paid for its model responses.
+    - name: Save LLM response cache
+      if: always() && inputs.mode == 'tune' && steps.llm-cache.outputs.cache-primary-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ouroborosast-llm-cache
+        key: ${{ steps.llm-cache.outputs.cache-primary-key }}
+
     - name: Save compiled CodeQL queries
       if: always() && steps.codeql-init.outputs.codeql-path != '' && steps.codeql-cache.outputs.cache-hit != 'true'
       continue-on-error: true
