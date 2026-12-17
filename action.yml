@@ -151,7 +151,7 @@ runs:
         if [[ -n "${RULES_DIR_INPUT}" ]]; then export OUROBOROSAST_RULES_DIR="${GITHUB_WORKSPACE}/${RULES_DIR_INPUT}"; fi
         if [[ -n "${CONFIG_INPUT}" ]]; then export OUROBOROSAST_CONFIG="${GITHUB_WORKSPACE}/${CONFIG_INPUT}"; fi
         uv sync --frozen --no-dev
-        config="$(uv run --frozen --no-dev ouroborosast codeql-config --target "${TARGET}" "${TUNED}")"
+        config="$(uv run --frozen --no-dev ouroborosast codeql-config --target "${TARGET}" --workspace "${GITHUB_WORKSPACE}" "${TUNED}")"
         echo "config=./$(realpath --relative-to="${GITHUB_WORKSPACE}" "${config}")" >> "${GITHUB_OUTPUT}"
         echo "dir=$(dirname "${config}")" >> "${GITHUB_OUTPUT}"
         # What the compiled queries depend on, for the cache key.

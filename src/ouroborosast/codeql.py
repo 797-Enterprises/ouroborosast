@@ -575,9 +575,12 @@ class CodeQL:
             out[-1].write_text(text, encoding="utf-8")
         return out
 
-    def write_action_config(self, target: Path, queries: Sequence[str], exclude: Sequence[str] = ()) -> Path:
+    def write_action_config(
+        self, target: Path, queries: Sequence[str], exclude: Sequence[str] = (), workspace: Path | None = None
+    ) -> Path:
         """Configuration that makes github/codeql-action run the baseline suite, with ``queries`` in place of
-        the baseline queries that share their ids. It has to sit inside the scanned folder."""
+        the baseline queries that share their ids. CodeQL finds the suite from ``workspace``, the folder the
+        action runs in, which is not the target when that is a subfolder."""
         root = target / ACTION_DIR
         self.write_pack(root, queries)
         ids = [metadata(q)["id"] for q in queries]
@@ -596,7 +599,7 @@ class CodeQL:
                 {
                     "name": "OuroborosAST",
                     "disable-default-queries": True,
-                    "queries": [{"uses": f"./{ACTION_DIR}/suite.qls"}],
+                    "queries": [{"uses": f"./{root.relative_to(workspace or target).as_posix()}/suite.qls"}],
                     "paths-ignore": _ignore_globs([*exclude, ACTION_DIR]),
                 },
                 indent=1,

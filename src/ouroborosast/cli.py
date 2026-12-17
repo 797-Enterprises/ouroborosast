@@ -607,6 +607,9 @@ def codeql_config(
     tuned: Annotated[
         bool, typer.Option(help="Include the tuned and custom queries (for `gate`). `run` needs the baseline alone.")
     ] = False,
+    workspace: Annotated[
+        Path | None, typer.Option(help="Folder the action runs in, if the target is below it (default: the target).")
+    ] = None,
 ) -> None:
     """Write the configuration github/codeql-action needs into the target, and print its path."""
     from .codeql import CodeQL, CodeQLError, QuerySet
@@ -620,7 +623,8 @@ def codeql_config(
         raise typer.Exit(2) from e
     # The CLI is not installed yet, so an override whose baseline query is gone can't be recognised here.
     own = QuerySet.load_queries(cfg.codeql_rules_dir, cfg.codeql_language, [], keep_orphans=True).own if tuned else []
-    print(cli.write_action_config(cfg.target.resolve(), [str(e.rule["ql"]) for e in own], cfg.exclude))
+    root = workspace.resolve() if workspace else None
+    print(cli.write_action_config(cfg.target.resolve(), [str(e.rule["ql"]) for e in own], cfg.exclude, root))
 
 
 @app.command("test-rules")

@@ -364,6 +364,10 @@ def test_action_config_swaps_overridden_queries(tmp_path: Path) -> None:
     assert exclude == {"exclude": {"id": [XSS, CMD]}} and ours == {"queries": "."}
     assert {p.name for p in root.glob("*.ql")} == {"js_reflected-xss.ql", "ouroborosast_exec-from-request.ql"}
 
+    sub = tmp_path / "_target"
+    nested = yaml.safe_load(cli.write_action_config(sub, [], workspace=tmp_path).read_text())
+    assert nested["queries"] == [{"uses": f"./_target/{root.name}/suite.qls"}]
+
     cli.write_action_config(tmp_path, [])
     assert yaml.safe_load((root / "suite.qls").read_text()) == [baseline]
 
