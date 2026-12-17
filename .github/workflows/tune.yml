@@ -9,8 +9,8 @@ on:
         description: Repository to scan (owner/name)
         default: snyk-labs/nodejs-goof
       target-ref:
-        description: Branch, tag or SHA of the target
-        default: main
+        description: Branch, tag or SHA of the target (empty = its default branch)
+        default: ""
       model:
         description: Worker model
         default: claude-sonnet-5-5
@@ -47,7 +47,9 @@ jobs:
       security-events: write # upload triaged SARIF
     env:
       TARGET_REPO: ${{ inputs.target-repository || 'snyk-labs/nodejs-goof' }}
-      TARGET_REF: ${{ inputs.target-ref || 'main' }}
+      # Empty means the target's default branch, so a rename upstream (snyk-labs/nodejs-goof
+      # moved master -> main) doesn't break the scheduled run.
+      TARGET_REF: ${{ inputs.target-ref }}
     steps:
       - name: Check out harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +63,10 @@ jobs:
           ref: ${{ env.TARGET_REF }}
           path: _target
           persist-credentials: false
+
+      - name: Record the target commit
+        id: target
+        run: echo "sha=$(git -C _target rev-parse --short HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Refuse to overwrite an open rule-update PR
         # create-pull-request resets the branch on every run, so tuning again before the last
@@ -125,7 +131,7 @@ jobs:
           # The whole rules folder: a file the run didn't create (snyk-sanitizers.yaml when no
           # sanitizer is proposed) would abort git add. rules/baseline/ is git-ignored.
           add-paths: rules
-          commit-message: "rules: harness-tuned updates from ${{ env.TARGET_REPO }}@${{ env.TARGET_REF }}"
+          commit-message: "rules: harness-tuned updates from ${{ env.TARGET_REPO }}@${{ steps.target.outputs.sha }}"
           title: "rules: harness-tuned OpenGrep and CodeQL updates (${{ env.TARGET_REPO }})"
           body-path: .ouroborosast/out/report.md
           labels: ouroborosast, rules
