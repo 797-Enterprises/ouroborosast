@@ -66,7 +66,8 @@ class PolicyEngine:
         except FileNotFoundError as e:
             raise PolicyError(f"opa binary not found: {self.opa_bin}") from e
         if proc.returncode != 0:
-            raise PolicyError(f"opa eval {query} failed: {proc.stderr.strip()}")
+            detail = proc.stderr.strip() or proc.stdout.strip()[:500]  # evaluation errors arrive on stdout
+            raise PolicyError(f"opa eval {query} failed: {detail}")
         result = json.loads(proc.stdout).get("result") or []
         if not result:
             raise PolicyError(f"policy query {query} is undefined for the given input")
