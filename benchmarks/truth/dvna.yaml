@@ -1,4 +1,5 @@
 # Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# Extended 2026-12-16 after reading places Snyk Code reported, so not blind to it: DV36, DV37 and DV53 are new, and DV07, DV14, DV34 and DV35 gained CWEs or locations.
 # DV70 and DV71 were added after seeing tuned results, so not blind.
 # DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
 target: dvna
@@ -74,6 +75,7 @@ issues:
   - CWE-640
   - CWE-327
   - CWE-330
+  - CWE-916
   path: core/authHandler.js
   lines:
   - 49
@@ -157,6 +159,7 @@ issues:
   label: vulnerable
   cwes:
   - CWE-307
+  - CWE-770
   path: routes/main.js
   lines:
   - 51
@@ -167,6 +170,9 @@ issues:
   - - routes/main.js
     - 65
     - 65
+  - - core/authHandler.js
+    - 69
+    - 105
 - id: DV30
   label: hardening
   cwes:
@@ -223,6 +229,25 @@ issues:
   - 66
   title: No rate limit on ordinary pages
   why: All need a login. Usually handled by a proxy.
+  also:
+  - - core/appHandler.js
+    - 38
+    - 45
+  - - core/appHandler.js
+    - 76
+    - 101
+  - - core/appHandler.js
+    - 136
+    - 142
+  - - core/appHandler.js
+    - 194
+    - 204
+  - - core/appHandler.js
+    - 215
+    - 231
+  - - core/appHandler.js
+    - 233
+    - 248
 - id: DV35
   label: hardening
   cwes:
@@ -234,6 +259,10 @@ issues:
   - 49
   title: No rate limit on ordinary pages
   why: Usually handled by a proxy.
+  also:
+  - - routes/main.js
+    - 57
+    - 61
 - id: DV50
   label: safe
   cwes:
@@ -265,6 +294,37 @@ issues:
   - 64
   title: Sequelize search
   why: The value is bound, not concatenated.
+- id: DV36
+  label: hardening
+  cwes:
+  - CWE-200
+  path: server.js
+  lines:
+  - 11
+  - 11
+  title: X-Powered-By header left on
+  why: Names the framework; no direct impact.
+- id: DV37
+  label: hardening
+  cwes:
+  - CWE-1287
+  path: core/appHandler.js
+  lines:
+  - 150
+  - 151
+  title: Type of password not checked
+  why: A missing or repeated field makes the handler throw; no access is gained.
+- id: DV53
+  label: safe
+  cwes:
+  - CWE-200
+  - CWE-209
+  path: models/index.js
+  lines:
+  - 12
+  - 15
+  title: Database error handling
+  why: The error only reaches the server console, not a user.
 - id: DV70
   label: safe
   cwes:

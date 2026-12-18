@@ -1,4 +1,5 @@
 # Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# Extended 2026-12-16 after reading places Snyk Code reported, so not blind to it: GF34 and GF35 are new, and GF09, GF15 and GF32 gained CWEs or locations.
 # DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
 target: nodejs-goof
 commit: add14ba59e98240d9e00a235dd7d42cd61ae9912
@@ -101,6 +102,10 @@ issues:
   - 17
   title: Reflected XSS
   why: redirectPage is printed with <%-.
+  also:
+  - - routes/index.js
+    - 81
+    - 85
 - id: GF10
   label: vulnerable
   cwes:
@@ -165,12 +170,17 @@ issues:
   label: vulnerable
   cwes:
   - CWE-307
+  - CWE-770
   path: app.js
   lines:
   - 55
   - 55
   title: No brute-force limit on login
   why: Nothing in the app slows password guessing.
+  also:
+  - - routes/index.js
+    - 50
+    - 65
 - id: GF16
   label: vulnerable
   cwes:
@@ -257,6 +267,28 @@ issues:
   - 69
   title: No rate limit on ordinary pages
   why: Usually handled by a proxy.
+  also:
+  - - routes/index.js
+    - 80
+    - 86
+  - - routes/index.js
+    - 88
+    - 93
+  - - routes/index.js
+    - 95
+    - 100
+  - - routes/index.js
+    - 102
+    - 126
+  - - routes/index.js
+    - 165
+    - 201
+  - - routes/index.js
+    - 254
+    - 309
+  - - routes/index.js
+    - 311
+    - 319
 - id: GF33
   label: hardening
   cwes:
@@ -324,3 +356,23 @@ issues:
   - - views/layout.hbs
     - 12
     - 12
+- id: GF34
+  label: hardening
+  cwes:
+  - CWE-200
+  path: app.js
+  lines:
+  - 28
+  - 28
+  title: X-Powered-By header left on
+  why: Names the framework; no direct impact.
+- id: GF35
+  label: hardening
+  cwes:
+  - CWE-319
+  path: app.js
+  lines:
+  - 86
+  - 86
+  title: Plain HTTP server
+  why: Depends on whether TLS is terminated in front.
