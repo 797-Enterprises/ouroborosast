@@ -266,19 +266,22 @@ against a fixed answer key. No model calls. The report goes to `.ouroborosast/be
 - **Snyk Code** can be added, but its [terms](https://snyk.io/policies/terms-of-service) forbid
   benchmarking with the service and treat performance-test results as Snyk's confidential information.
   The suite won't load with it until `snyk_permission` records who approved it. Its rules can't be
-  tuned either: "tuned" there means after the ignores recorded in Snyk.
+  tuned either: "tuned" there means after the ignores recorded in Snyk. `benchmarks/node-tuned-snyk.toml`
+  adds it to the tuned suite as a personal, unofficial comparison
+  ([results](benchmarks/results/node-tuned-snyk.md)).
 
 **Latest results** ([full report](benchmarks/results/node-tuned.md)), on two apps the rules were not tuned
-on (NodeGoat and DVNA, 32 labelled vulnerabilities). The rules came from tuning on nodejs-goof and juice-shop.
-Reproduce with `benchmarks/node-tuned.toml`.
+on (NodeGoat and DVNA, 33 labelled vulnerabilities). The rules came from tuning on nodejs-goof and juice-shop.
+Reproduce with `benchmarks/node-tuned.toml`, or `benchmarks/node-tuned-snyk.toml` to add Snyk Code.
 
 | Engine | Found, stock rules | Found, tuned rules | Precision, stock to tuned |
 |---|---:|---:|---:|
 | CodeQL | 18 | 20 | 100% to 100% |
 | OpenGrep | 12 | 13 | 90% to 90% |
+| Snyk Code | 16 | not tunable | 89% |
 
-These are provisional: no person has signed the answer keys, the samples are small, and one OpenGrep rule was
-corrected after seeing its DVNA hits.
+These are provisional: no person has signed the answer keys, the samples are small, one OpenGrep rule was
+corrected after seeing its DVNA hits, and some labels were added after reading where Snyk Code reported.
 
 ## CI gate (no LLM)
 

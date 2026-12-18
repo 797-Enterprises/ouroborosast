@@ -1,14 +1,15 @@
 # Benchmark: Node.js / Express, rules tuned on nodejs-goof and juice-shop
 
-Generated 2026-12-17 14:59 UTC. No model calls.
+Generated 2026-12-18 14:17 UTC. No model calls.
 
 > **Provisional.** No person has reviewed the labels for nodegoat, dvna, nodejs-goof. Treat every number below as a draft.
 
-> **Note, added by hand.** Two things make this less than a clean test. The OpenGrep NoSQL rule was narrowed
+> **Note, added by hand.** Three things make this less than a clean test. The OpenGrep NoSQL rule was narrowed
 > after looking at its hits on DVNA (tuned OpenGrep had 6 false places before that, 2 after), so the line below
-> about no rule being written while looking at this code does not hold for OpenGrep on DVNA. And three label
+> about no rule being written while looking at this code does not hold for OpenGrep on DVNA. Three label
 > changes (DV70, DV71, part of NG14) were made after seeing tuned results; the NG14 one gives CodeQL one of its
-> two gains.
+> two gains. And the answer keys were extended on 2026-12-16 after reading places Snyk Code reported (each
+> truth file's header lists the entries), which is why the holdouts now have 33 labelled vulnerabilities, not 32.
 
 ## Holdout targets
 
@@ -16,10 +17,10 @@ The comparison to quote: no rule was written while looking at this code.
 
 | Engine | Rules | Vulns found | Recall (95% CI) | Real / false / unlabelled | Precision | F1 | Hardening | Precision if hardening is noise |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| OpenGrep | untuned | 12 of 32 | 38% (23% to 55%) | 18 / 2 / 0 | 90% | 0.53 | 3 | 78% |
-| OpenGrep | tuned | 13 of 32 | 41% (26% to 58%) | 19 / 2 / 0 | 90% | 0.56 | 3 | 79% |
-| CodeQL | untuned | 18 of 32 | 56% (39% to 72%) | 21 / 0 / 0 | 100% | 0.72 | 27 | 44% |
-| CodeQL | tuned | 20 of 32 | 62% (45% to 77%) | 24 / 0 / 0 | 100% | 0.77 | 27 | 47% |
+| OpenGrep | untuned | 12 of 33 | 36% (22% to 53%) | 18 / 2 / 0 | 90% | 0.52 | 3 | 78% |
+| OpenGrep | tuned | 13 of 33 | 39% (25% to 56%) | 19 / 2 / 0 | 90% | 0.55 | 3 | 79% |
+| CodeQL | untuned | 18 of 33 | 55% (38% to 70%) | 21 / 0 / 0 | 100% | 0.71 | 27 | 44% |
+| CodeQL | tuned | 20 of 33 | 61% (44% to 75%) | 24 / 0 / 0 | 100% | 0.75 | 27 | 47% |
 
 ### By weakness
 
@@ -27,10 +28,10 @@ The comparison to quote: no rule was written while looking at this code.
 |---|---:|---:|---:|---:|---:|
 | CWE-79 | 5 | 2 | 2 | 1 | 1 |
 | CWE-89, CWE-943 | 4 | 1 | 1 | 4 | 4 |
+| CWE-798 | 3 | 1 | 1 | 0 | 2 |
 | CWE-307 | 2 | 0 | 0 | 1 | 1 |
 | CWE-1333 | 2 | 1 | 1 | 2 | 2 |
 | CWE-200, CWE-532 | 2 | 0 | 0 | 0 | 0 |
-| CWE-798 | 2 | 1 | 1 | 0 | 2 |
 | CWE-352 | 2 | 2 | 2 | 1 | 1 |
 | CWE-601 | 2 | 2 | 2 | 2 | 2 |
 | CWE-94, CWE-95 | 2 | 1 | 1 | 1 | 1 |
@@ -68,9 +69,9 @@ Untuned rows are a fair comparison. Tuned rows are not: the rules were written a
 
 | Target | Role | Commit | Vulnerable | Safe | Hardening | Labels signed by |
 |---|---|---|---:|---:|---:|---|
-| nodegoat | holdout | `c5cb68a7084e` | 18 | 4 | 6 | nobody yet |
-| dvna | holdout | `9ba473add536` | 14 | 4 | 7 | nobody yet |
-| nodejs-goof | tuned-on | `add14ba59e98` | 20 | 5 | 4 | nobody yet |
+| nodegoat | holdout | `c5cb68a7084e` | 19 | 5 | 7 | nobody yet |
+| dvna | holdout | `9ba473add536` | 14 | 5 | 9 | nobody yet |
+| nodejs-goof | tuned-on | `add14ba59e98` | 20 | 5 | 6 | nobody yet |
 
 ## How to read this
 

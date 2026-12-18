@@ -1,4 +1,5 @@
 # Answer key for the benchmark. Every entry was decided by reading the code at this commit.
+# Extended 2026-12-16 after reading places Snyk Code reported, so not blind to it: NG19, NG36 and NG54 are new, and NG17, NG33 and NG35 gained CWEs or locations.
 # The server.js location in NG14 was added after seeing tuned results, so not blind.
 # DRAFT: labelled by a model. Review it, then put your name in reviewed_by; until then results say Provisional.
 target: nodegoat
@@ -222,12 +223,17 @@ issues:
   label: vulnerable
   cwes:
   - CWE-307
+  - CWE-770
   path: app/routes/index.js
   lines:
   - 34
   - 34
   title: No brute-force limit on login
   why: Nothing in the app slows password guessing.
+  also:
+  - - app/routes/session.js
+    - 53
+    - 118
 - id: NG18
   label: vulnerable
   cwes:
@@ -286,6 +292,10 @@ issues:
   - 6
   title: ZAP API key in development config
   why: Key for a local test tool.
+  also:
+  - - config/env/test.js
+    - 6
+    - 6
 - id: NG34
   label: hardening
   cwes:
@@ -307,6 +317,34 @@ issues:
   - 81
   title: No rate limit on ordinary pages
   why: Usually handled by a proxy.
+  also:
+  - - app/routes/contributions.js
+    - 28
+    - 76
+  - - app/routes/error.js
+    - 3
+    - 13
+  - - app/routes/profile.js
+    - 40
+    - 107
+  - - app/routes/research.js
+    - 12
+    - 34
+  - - app/routes/session.js
+    - 44
+    - 51
+  - - app/routes/session.js
+    - 125
+    - 136
+  - - app/routes/session.js
+    - 189
+    - 254
+  - - app/routes/tutorial.js
+    - 8
+    - 13
+  - - app/routes/tutorial.js
+    - 31
+    - 36
 - id: NG50
   label: safe
   cwes:
@@ -352,3 +390,42 @@ issues:
   - 23
   title: Insert of a user memo
   why: insert() does not interpret query operators.
+- id: NG19
+  label: vulnerable
+  cwes:
+  - CWE-798
+  - CWE-259
+  path: artifacts/db-reset.js
+  lines:
+  - 18
+  - 18
+  title: Default accounts with known passwords
+  why: The script that initialises the database, production included, seeds an admin with a password from source.
+    Same standard as GF18 in nodejs-goof.
+  also:
+  - - artifacts/db-reset.js
+    - 27
+    - 27
+  - - artifacts/db-reset.js
+    - 35
+    - 35
+- id: NG36
+  label: hardening
+  cwes:
+  - CWE-200
+  path: server.js
+  lines:
+  - 15
+  - 15
+  title: X-Powered-By header left on
+  why: Names the framework; no direct impact.
+- id: NG54
+  label: safe
+  cwes:
+  - CWE-614
+  path: app/views/login.html
+  lines:
+  - 159
+  - 163
+  title: Browser test cookie
+  why: A constant test cookie that is deleted at once; nothing sensitive in it.
