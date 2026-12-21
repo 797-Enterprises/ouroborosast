@@ -1,0 +1,44 @@
+rules:
+- id: ouroborosast.mass-assignment-privileged-field-from-request-body
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'A privileged attribute (such as role, isAdmin or permissions) is set directly from the client-controlled
+    request body. An attacker can submit an arbitrary value, for example role=admin, and escalate privileges.
+    Set privileged fields server-side, or validate the value against a strict allow-list, and require
+    authentication and authorization on the endpoint.
+
+    '
+  metadata:
+    cwe:
+    - 'CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: HIGH
+    references:
+    - https://cheatsheetseries.owasp.org/cheatsheets/Mass_Assignment_Cheat_Sheet.html
+    - https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/
+    technology:
+    - express
+    - nodejs
+  patterns:
+  - pattern-either:
+    - pattern: '$OBJ.$F = $REQ.body.$G
+
+        '
+    - pattern: '$OBJ["$F"] = $REQ.body.$G
+
+        '
+    - pattern: '{ $F: $REQ.body.$G, ... }
+
+        '
+  - metavariable-regex:
+      metavariable: $F
+      regex: ^(role|roles|isAdmin|is_admin|admin|isSuperuser|is_superuser|isStaff|is_staff|permissions|privileges|userRole|user_role)$
+  - metavariable-regex:
+      metavariable: $REQ
+      regex: ^(req|request)$
