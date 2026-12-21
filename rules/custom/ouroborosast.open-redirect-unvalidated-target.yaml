@@ -1,0 +1,87 @@
+rules:
+- id: ouroborosast.open-redirect-unvalidated-target
+  mode: taint
+  languages:
+  - javascript
+  - typescript
+  severity: WARNING
+  message: 'A user-controllable value (request input, or a function parameter named like a redirect target)
+    is passed to `redirect()` without validation. An attacker can craft a link that sends victims to an
+    arbitrary external site, for example after login, enabling phishing. Only redirect to relative paths
+    that start with a single `/` (and not `//` or `/\`), or compare the target against an allow-list of
+    known destinations.
+
+    '
+  pattern-sources:
+  - pattern-either:
+    - pattern: 'req.query
+
+        '
+    - pattern: 'req.body
+
+        '
+    - pattern: 'req.params
+
+        '
+    - patterns:
+      - pattern-inside: 'function $F(..., $P, ...) { ... }
+
+          '
+      - pattern: '$P
+
+          '
+      - metavariable-regex:
+          metavariable: $P
+          regex: (?i)^.*(redirect|returnto|return_to|returnurl|next|target|dest|goto|continue|callback|url).*$
+    - patterns:
+      - pattern-inside: 'function (..., $P, ...) { ... }
+
+          '
+      - pattern: '$P
+
+          '
+      - metavariable-regex:
+          metavariable: $P
+          regex: (?i)^.*(redirect|returnto|return_to|returnurl|next|target|dest|goto|continue|callback|url).*$
+    - patterns:
+      - pattern-inside: '(..., $P, ...) => { ... }
+
+          '
+      - pattern: '$P
+
+          '
+      - metavariable-regex:
+          metavariable: $P
+          regex: (?i)^.*(redirect|returnto|return_to|returnurl|next|target|dest|goto|continue|callback|url).*$
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: '$RES.redirect($URL)
+
+          '
+      - pattern: '$RES.redirect($STATUS, $URL)
+
+          '
+    - focus-metavariable: $URL
+  pattern-sanitizers:
+  - pattern: 'encodeURIComponent(...)
+
+      '
+  - pattern: 'path.basename(...)
+
+      '
+  metadata:
+    cwe:
+    - 'CWE-601: URL Redirection to Untrusted Site (''Open Redirect'')'
+    category: security
+    subcategory:
+    - vuln
+    confidence: MEDIUM
+    likelihood: MEDIUM
+    impact: MEDIUM
+    references:
+    - https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html
+    - https://cwe.mitre.org/data/definitions/601.html
+    technology:
+    - express
+    - javascript

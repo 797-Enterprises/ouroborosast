@@ -18,3 +18,11 @@ closed:
     and held in a variable in test6,'
   closed_at: '2026-12-17'
   expires_at: '2027-02-15'
+- target: tune:javascript.express.security.audit.xss.mustache.template-explicit-unescape
+  digest: 5f43ff4b1897a877
+  reason: 'proposer: not tunable - The only false positive is `{{{body}}}` in a Handlebars layout. In
+    express-handlebars-style layouts, `body` is the already-rendered child view, so the triple braces
+    are the standard idiom. Syntactically it is the same as `{{{body}}}` in a template that prints a user-controlled
+    field such as a blog p'
+  closed_at: '2026-12-21'
+  expires_at: '2027-02-19'

@@ -34,3 +34,37 @@ suppressions:
   created_at: '2026-12-17'
   expires_at: '2027-03-17'
   evidence: run 2026-12-17T17:36:23+00:00, triage claude-sonnet-5-5
+- id: sup-93132aecc6
+  rule_id: javascript.express.security.audit.xss.ejs.template-explicit-unescape
+  fingerprint: fp1:9d10d54d53d54a0d1a5052a1
+  path: views/layout.ejs
+  line: 12
+  snippet: <%- body %>
+  status: proposed
+  justification: '`<%- body %>` in a layout template (express-ejs-layouts style) is the standard way to
+    inject the already-rendered child view''s HTML. The `body` variable is the output of the framework
+    rendering the child template, not raw user input. Any escaping of user data happens in the child views,
+    so this line does not introduce XSS by itself.'
+  fp_reason: safe_api_usage
+  confidence: 0.9
+  approved_by: null
+  created_at: '2026-12-21'
+  expires_at: '2027-03-21'
+  evidence: run 2026-12-21T15:08:06+00:00, triage claude-sonnet-5-5
+- id: sup-5f43ff4b18
+  rule_id: javascript.express.security.audit.xss.mustache.template-explicit-unescape
+  fingerprint: fp1:76ad353181c49ef5c75f4830
+  path: views/layout.hbs
+  line: 12
+  snippet: '{{{body}}}'
+  status: proposed
+  justification: '`{{{body}}}` in a Handlebars layout is the standard way to inject the already-rendered
+    child view into the layout. The `body` value is the output of the inner template render, where the
+    child''s own `{{ }}` expressions are escaped by default, so it is not raw external data. Nothing here
+    shows user input reaching the triple-brace output unescaped.'
+  fp_reason: safe_api_usage
+  confidence: 0.9
+  approved_by: null
+  created_at: '2026-12-21'
+  expires_at: '2027-03-21'
+  evidence: run 2026-12-21T15:08:06+00:00, triage claude-sonnet-5-5
