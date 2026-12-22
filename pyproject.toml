@@ -36,7 +36,7 @@ Issues = "https://github.com/797-Enterprises/ouroborosast/issues"
 ouroborosast = "ouroborosast.cli:app"
 
 [build-system]
-requires = ["uv_build>=0.11.29,<0.12.0"]
+requires = ["uv_build>=0.11.29,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
